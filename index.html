@@ -1,0 +1,3276 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>楼顶水枪</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+  body { display: grid; place-items: center; background: #10161b; }
+  canvas { display: block; cursor: crosshair; touch-action: none; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas aria-label="楼顶水枪。移动鼠标瞄准，按住左键喷水，松开恢复。">请使用支持 Canvas 2D 的浏览器。</canvas>
+<script>
+"use strict";
+
+const CONFIG = {
+  width: 960,
+  height: 600,
+  maxDelta: 0.05,
+  maxPixelRatio: 2,
+  millisecondsPerSecond: 1000,
+  plaza: {
+    top: 244, aimTop: 255, aimMargin: 10, tile: 32,
+    horizontalLanes: [320, 448, 544], verticalLanes: [192, 384, 576, 768],
+    islands: [[32, 257], [876, 257], [32, 529], [876, 529]], islandSize: [52, 26],
+    seamStart: 12, seamWidth: 1, laneStart: 12, laneTop: 8, laneStep: 24, laneDash: [12, 2],
+    tileChip: [4, 4, 8, 2], chipRows: 11, chipRepeat: 5, wallShadow: 9,
+    islandShadow: [5, 6, 55, 29], islandRim: [2, 2, 48, 22], islandSoil: [5, 5, 42, 16],
+    leafStart: 8, leafEnd: 43, leafStep: 9, leaf: [0, 8, 6, 7], leafShadow: [-2, 15, 10, 3]
+  },
+  roof: {
+    edge: 219, railTop: 177, railBottom: 202, postSpacing: 48,
+    tile: 64, unit: [758, 50], vents: [[625, 90], [657, 90]],
+    stripes: { left: 432, top: 207, count: 12, step: 8, width: 4, height: 3 },
+    seamStart: 16, seamWidth: 2, tileChip: [3, 4, 10, 2],
+    unitShadow: [8, 8, 152, 70], unitBase: [0, 0, 152, 64],
+    unitCover: [3, 3, 146, 52], unitHighlight: [6, 6, 140, 2],
+    grille: { start: 12, end: 140, step: 10, top: 15, width: 4, height: 31 },
+    ventShadow: [3, 4, 20, 17], ventBase: [0, 0, 20, 17],
+    ventHighlight: [3, 3, 14, 2], ventGrille: [3, 8, 14, 2],
+    coping: 3, bandTop: 2, bandHeight: 4, wallJoint: [11, 8, 2, 12],
+    post: [14, 1, 3, 36], postHighlight: [17, 4, 1, 33],
+    topRailHeight: 6, bottomRailHeight: 4, railHighlight: 2
+  },
+  crowd: {
+    size: [8, 10, 12], speed: [17, 38], turnAfter: [0.65, 2.1],
+    lifespan: [10, 23], wander: 1.1, exitMargin: 18, entryInset: 9,
+    jumpTime: 0.31, jumpHeight: 10, bubbleTime: 0.85, initialAge: [0, 4],
+    maxAgeFactor: 2, stepRate: 0.4,
+    sprite: { shadow: [-1, 0, 2, 3], torsoTop: 3, torsoTrim: 4, shirtInset: 1,
+      headSize: 4, footInset: 1, footSize: 2, footRise: [2, 3] },
+    bubble: { left: 7, top: 15, rise: 9, box: [0, 0, 25, 14],
+      tail: [2, 14, 4, 3], text: [12, 7, 10] }
+  },
+  water: {
+    capacity: 100, refill: 6, emitInterval: 0.03, targetJitter: [-8, 8], nozzleJitter: [-3, 3],
+    // 直射沿同一股水流保留原有的两颗水滴；散射每轮从同一喷嘴发出六股。
+    modes: [
+      { name: "直射", count: 2, radius: 46, flight: 0.4, drain: 25, stats: ["中", "短", "中"] },
+      { name: "散射", count: 6, radius: 26, flight: 0.32, drain: 45, stats: ["中", "短", "高"],
+        // 以广场纵坐标计算距离，超出插值区间时沿用两端数值。
+        halfAngle: 18, nearGy: 0.9, farGy: 0.2, bottomGy: 0.85,
+        spread: [130, 180], farSpread: [260, 330], farRadius: 14,
+        traceCount: 6, farParticleRatio: 0.5, farParticleSize: 2, traceLength: 0.17, farRingOpacity: 0.4,
+        reticle: 160, farReticle: 295, dots: 18,
+        sparkleInterval: 0.1, dotSize: 2, dotOpacity: [0.38, 0.85] }
+    ],
+    // 保留复活演出独立使用的水花半径。
+    radius: 40, arc: 120, originY: 614, splashTime: 0.25, droplets: 8,
+    dropletSpread: [0.45, 1.33], dropletLift: [5, 23],
+    outerRing: [0.46, 1], innerRing: [0.08, 0.72], ringWidth: [3, 1], splashEase: 3,
+    pointShadow: [1, 2],
+    // 颗粒保留原有方块内芯，外加一圈像素描边。水洼落在命中时的脚下。
+    dropletSize: 3, outline: 1, puddleSize: [8, 4], puddleOffset: 2, puddleOpacity: 0.48,
+    puddleHold: 3, puddleFade: 0.55
+  },
+  score: { first: 10, extra: 5, comboWindow: 3, scale: 10, multiplierStep: 1, multiplierCap: 5, decimals: 1 },
+  // 补给点按槽位冷却。提前给消防车留出整条巡航带。
+  supply: {
+    max: 3, gx: [-0.9, 0.9], gy: [0.15, 0.75], attempts: 28,
+    spacing: 63, truckLanePad: 23, width: 23, height: 26, hp: 2,
+    rattle: 3, rattleTime: 0.2, rattleHz: 74, burstTime: 0.32, burstSize: 40,
+    canOffsets: [-34, 0, 34], canArcs: [108, 135, 116], canSpin: [-1.1, 0.8, 1.25],
+    canFlight: 1.2, canStagger: 0.09, canValue: 18, handY: 542,
+    canBody: [-4, -8, 8, 15], canStripe: [-3, -3, 6, 5], canLid: [-3, -8, 6, 2],
+    captionTime: 0.62, captionRise: 24, captionOffset: 10, captionFont: 15,
+    burstDots: 12, burstDotSize: 3,
+    crack: [[-4, -22], [0, -18], [-2, -14], [3, -11]], crackWidth: 1.5,
+    types: [
+      { base: "#4BAFB4", trim: "#DBFBF4", marks: [[-9, -24, 18, 5], [-9, -17, 18, 12]],
+        dark: [[-10, -19, 20, 1], [0, -18, 1, 13], [3, -14, 3, 2]] },
+      { base: "#B54554", trim: "#F4CAC2", marks: [[-8, -22, 15, 3], [-8, -16, 15, 3], [-8, -10, 15, 3]],
+        dark: [[8, -19, 2, 9], [-5, -4, 10, 2]] },
+      { base: "#E7B94E", trim: "#FFF0AD", marks: [[-9, -16, 18, 3], [-9, -7, 18, 2]],
+        dark: [[-4, -26, 8, 2], [-5, -25, 2, 5], [3, -25, 2, 5], [-10, -18, 20, 1]] },
+      { base: "#377C65", trim: "#E0F9E8", marks: [[-9, -21, 18, 3], [-9, -15, 18, 2], [-7, -10, 14, 2]],
+        dark: [[-7, -5, 2, 5], [5, -5, 2, 5]] }
+    ]
+  },
+  // 同一个目标值供计数和刷人使用，屏幕读数逐步追上目标。
+  audience: { pointsPerPerson: 500, minRoll: 10, rollGain: 2.5, spawnGain: 0.1,
+    highlight: 500, gold: 1000, shake: 1.3, shakeHz: 32 },
+  // 每章三轮。高峰补人，喘息时仅补给，围观计数与实体上限分开。
+  wave: { duration: 15, peak: 10, spawnBoost: 1.8, crowdCap: 140, bannerTime: 1 },
+  // 弹幕绘制槽和事件队列固定大小。坐标和描边以逻辑像素计。
+  barrage: {
+    max: 6, y: [70, 470], speed: [70, 95], centerRadius: 160, aimRadius: 45,
+    fill: "#FFFFFF", outline: "#000000",
+    font: 15, lineWidth: 2, laneStep: 15, edgeGap: 12, cooldown: 0.8, idle: [6, 10], maxPending: 6,
+    comboMarks: [10, 25, 50], bossStep: 10,
+    lines: {
+      combo: ["这也行？", "楼下已沦陷", "火力覆盖"],
+      supply: ["还有这种操作", "自带干粮是吧"],
+      boss: ["消防车：我谢谢你", "这波啊，这波是反向灭火"],
+      revive: ["牛顿看了想报警", "落地水，永远的神", "反冲力学满分"],
+      hit: ["哈哈哈哈被冲了", "笑死，自己先没了"],
+      idle: ["我在抖音看人撒尿", "这游戏真的能玩？", "推荐给我妈了"]
+    }
+  },
+  // 章节按天台上的存活时间推进，最后一章持续增加目标人数。
+  stages: {
+    duration: 45, bannerTime: 2, festivalGrowth: 0.8, umbrellaShare: 0.25, festivalTurnover: 0.065,
+    list: [
+      { name: "集合", target: 26, spawnRate: 4, speed: 0.65 },
+      { name: "围观 514 人", target: 70, spawnRate: 7, speed: 1, umbrellas: true },
+      { name: "警察来了", target: 92, spawnRate: 9, speed: 1 },
+      { name: "Boss：消防车", target: 100, spawnRate: 11, speed: 1 },
+      { name: "泼水节", target: 130, spawnRate: 14, speed: 1 }
+    ]
+  },
+  // 敌人的坐标按广场归一化。消防车的 gx 使用 -1 到 1。
+  police: {
+    // 第 3 章先到两名，其余四名依次加入两组。
+    stage: 2, initial: 2, joinInterval: 20, gx: [0.34, 0.66, 0.305, 0.695, 0.375, 0.625],
+    gy: 0.25, size: 12, shout: [4.2, 3.6, 3.0], silence: 6, loss: 8,
+    // 剪影用肩宽和身高的比例绘制，头顶预警只读取该警察的喊话计时。
+    shoulderScale: 1.2, heightScale: 1.3,
+    halo: { radii: [18, 8], period: 0.8, opacity: [0.35, 0.7], silentOpacity: 0.55, width: 2 },
+    warning: { lead: 0.8, blink: 0.12, dim: 0.35, confirm: 0.08, bar: [25, 3],
+      lift: 5, gap: 5, glyphGap: 9, font: 15 },
+    sprite: {
+      shoulders: [-0.5, -0.54, 1, 0.22], coat: [-0.36, -0.52, 0.72, 0.34],
+      boots: [[-0.30, -0.2, 0.22, 0.2], [0.08, -0.2, 0.22, 0.2]],
+      face: [-0.25, -0.77, 0.5, 0.25], epaulette: [-0.42, -0.5, 0.18, 0.11],
+      hat: [[-0.29, -1], [0.29, -1], [0.43, -0.78], [-0.43, -0.78]],
+      brim: [-0.42, -0.79, 0.84, 0.1],
+      megaphone: [0.36, -0.53, 0.66, 0.35],
+      stripes: [[0.43, -0.46, 0.15, 0.19], [0.73, -0.48, 0.22, 0.25]],
+      handle: [0.5, -0.23, 0.14, 0.15]
+    }
+  },
+  truck: {
+    // 首辆被击毁后，只补一辆。等待时间按天台上的游戏时间计算。
+    stage: 3, gy: 0.72, gx: [-1, 1], speed: 0.18, hp: 300, maxPerRun: 2, respawnDelay: 20,
+    points: 15, defeatPoints: 1000,
+    interval: 3.2, warning: 1.1, loss: 30, flash: 0.13, dodgeLabel: 0.65, hitLabel: 0.85,
+    hitDamage: 1, blastInnerRatio: 0.6, body: [-30, -11, 60, 22],
+    cab: [12, -8, 14, 9], ladder: [-23, -5, 31, 4],
+    wheels: [[-23, 9, 10, 5], [14, 9, 10, 5]], beacon: [-6, -10, 9, 3],
+    blastTime: 0.55, blastSize: 68, blastDrops: 24,
+    jetTime: 0.24, jetCount: 18, jetSpread: 20, jetTail: 0.48
+  },
+  // 平衡值只由敌人伤害扣除，受伤后重新计算恢复等待时间。
+  balanceRules: {
+    max: 100, regenDelay: 1.5, regenPerSecond: 3.5, warningBelow: 40, blinkHz: 6,
+    flashTime: 0.15, dropPixels: 6, dropTime: 0.26
+  },
+  // 黄金暴雨、坠落演出和救回后的难度增量。
+  ultimate: {
+    charge: 150, remainder: 20, duration: 1.2, points: 20, bossDamage: 8, cooldown: 15,
+    streaks: 84, fallSpeed: [620, 1000], length: [14, 57], width: [2, 5]
+  },
+  // 水炮和暴雨各自计时，互锁只限制另一个技能的启动时间。
+  cannon: {
+    combo: 25, chargeTime: 1, cooldown: 15, aimSpeed: 0.6, width: 50, bossDamage: 6,
+    fireLock: 2, rainLock: 3, afterRain: 2, nozzleInset: 10, nozzleRadius: 12,
+    recoil: 8, recoilTime: 0.27, beamTime: 0.36, traceTime: 3, traceOpacity: 0.36,
+    flashFrames: 2, flashAlpha: 0.86, aimLine: 1, jitter: 2, jitterHz: 53,
+    foamCount: 28, foamSize: [2, 5], beamEdge: 4, beamCore: 10,
+    cancelLock: 0.5, stowTime: 0.3, chargeRing: 27, stowTilt: 0.18, stowOffset: 19,
+    stowHands: [[-17, -3, 10, 13], [7, -3, 10, 13]], stowBarrel: [-6, -15, 12, 22]
+  },
+  // 命中判定沿用旧逻辑。第二次淋湿单独结算一次奖励。
+  feedback: {
+    aimScale: 1.15, aimReturn: 0.12, aimWhite: 0.08,
+    font: 13, outline: 2, rise: 28, life: 0.7, labelLift: 10,
+    pitchReset: 1.5, pitchCap: 7, audioGap: 0.014, audioLead: 0.045, polyphony: 24,
+    soakHits: 2, soakPoints: 10, soakFlash: 0.06, soakFrames: 2,
+    civilian: { hz: 800, time: 0.08, gain: 0.12, q: 2.1 },
+    officer: { hz: 1200, time: 0.06, gain: 0.065, wave: "square" },
+    truck: { hz: 220, time: 0.15, gain: 0.13, wave: "triangle", noise: 0.022 },
+    supply: { hz: 90, end: 50, time: 0.1, gain: 0.24, wave: "sine" }
+  },
+  // 同一轮五个窗口不重复，抽完重新洗牌。窗口里的坐标相对左上角。
+  cameo: {
+    time: 0.6, wetAt: 0.13, x: 617, flyY: [392, -89], window: [142, 72], inset: [4, 4, 134, 64],
+    ledge: [-4, 67, 150, 6], personSize: [12, 21], head: [7, 7], dialogY: -11,
+    splashCount: 8, splashDistance: 56, splashY: 37, splashTime: 0.29, floorLabel: [15, 57, 11],
+    list: [
+      { floor: 20, people: [[94, 62, "teal"]], bubbles: [["我的花！", 89]], wet: true,
+        props: [[17, 51, 23, 15, "darkRed"], [26, 27, 5, 27, "green"], [16, 32, 11, 7, "leaf"],
+          [30, 39, 13, 7, "leaf"], [104, 46, 15, 11, "gold"], [117, 43, 10, 4, "gold"]] },
+      { floor: 18, people: [[113, 64, "umbrella"]], bubbles: [["刚晒的！", 93]], wet: true,
+        props: [[10, 32, 99, 2, "railLight"]], quilts: [[19, 34, 30, 28, "umbrella"], [58, 34, 30, 25, "teal"]] },
+      { floor: 15, people: [[68, 24, "umbrella"], [43, 47, "teal"], [96, 47, "leaf"], [68, 65, "darkRed"]],
+        bubbles: [["谁啊！", 74]], wet: true,
+        props: [[53, 29, 33, 19, "plant"], [58, 32, 5, 3, "white"], [73, 35, 5, 3, "white"], [64, 42, 5, 3, "white"]] },
+      { floor: 12, people: [], bubbles: [["汪！汪！", 78]],
+        props: [[42, 48, 45, 14, "gold"], [78, 42, 20, 18, "gold"], [78, 39, 6, 10, "darkRed"],
+          [91, 39, 6, 11, "darkRed"], [94, 51, 7, 5, "ink"], [88, 47, 3, 3, "ink"], [35, 45, 11, 5, "gold"]] },
+      { floor: 8, people: [[45, 64, "teal"], [98, 64, "umbrella"]], bubbles: [["都怪你！", 39], ["又怪我？", 103]],
+        props: [[59, 49, 6, 3, "light"], [79, 49, 6, 3, "light"]] }
+    ]
+  },
+  // 三章结算为可继续的节点，保留原有消防车和泼水节关卡。
+  result: {
+    chapters: 3, storageKey: "ttsq_highscore", flashTime: 0.6, flashAlpha: 0.58,
+    ranks: [[300, "泼水节首席指挥官"], [150, "街区保洁员"], [0, "天台上的和平主义者"]],
+    box: [253, 91, 454, 472], title: [480, 139, 37], points: [480, 200, 48],
+    rank: [480, 255, 21], best: [480, 290, 15], record: [480, 319, 17],
+    stat: [480, 353, 16], statGap: 31, restart: [374, 471, 212, 36],
+    alternate: [374, 515, 212, 32], pause: [480, 300, 32], pauseShade: 0.5,
+    start: [359, 434, 242, 50], buttonFont: 17
+  },
+  fall: {
+    duration: 3, window: 0.7, floors: 30, height: 88.8, qteHeight: 0.27,
+    reasonTime: 1.1, recovery: 60, points: 500,
+    targetGain: 0.15, shoutFactor: 0.9,
+    facade: [188, 584], windowPitch: [148, 86], windowSize: [88, 48], windowStart: 36,
+    facadeScroll: 710, heightDecimals: [1, 2], heightEase: 2,
+    reasons: { police: "被警察喊到崩溃", truck: "被消防车的水柱冲下天台" }
+  },
+  // 落地水成功后，依次播放水花、反冲、翻身落位。演出期间关卡时钟暂停。
+  revive: {
+    splashTime: 0.35, riseTime: 1.8, landTime: 0.35,
+    boostRatio: 0.2, boostHold: 0.28, sway: 6, swayHz: 3.5,
+    splashShake: 8, riseShake: 2, landShake: 6, shakeHz: 39, landContact: 0.63,
+    groundY: 527, groundDrop: 318, groundLip: 7, figureY: [527, 424], roofFeet: 148,
+    roofApproach: 0.72, roofOffset: 108, railClearance: 29, figureFadeAt: 0.8,
+    flipHeight: 65, flipPivot: -25, actorSize: 3, popScale: [0.32, 1.15, 1], popPeak: 0.62,
+    splashInterval: 0.065, particleScale: 2, splashInset: 19, splashLife: 0.35,
+    impactRings: [12, 141], pool: [-78, 0, 156, 5], jetWidths: [28, 17, 7],
+    jetSpecks: 26, jetParticleFall: 3.5, jetWander: 2.2, jetWanderHz: 22,
+    titleTime: 1.45, masterCount: 2, titles: ["反冲侠", "落地水大师"],
+    sprite: {
+      outline: [-5, -17, 10, 14], face: [-3, -17, 6, 5], hair: [-4, -18, 7, 2],
+      shirt: [-4, -11, 8, 7], stripe: [-3, -10, 6, 2], belt: [-4, -5, 8, 2],
+      arms: [[-6, -10, 2, 7], [4, -10, 2, 7]], legs: [[-4, -3, 3, 3], [1, -3, 3, 3]],
+      knee: [[-5, -2, 5, 2], [1, -4, 4, 3]], nozzle: [-2, -3, 4, 4]
+    }
+  },
+  // 方块水花、伞和装饰文字。
+  fx: {
+    wetCount: [2, 3], wetLife: 0.38, wetVX: [-37, 37], wetVY: [-80, -30], gravity: 235,
+    umbrellaRadius: 11, umbrellaLift: 10, umbrellaRim: 2, washAlpha: 0.28, laughTime: 0.7
+  },
+  // 所有音效都由 WebAudio 合成，秒数为包络时长。
+  audio: {
+    sprayHz: 900, sprayGain: 0.05, envelope: 0.025, noiseSeconds: 2,
+    police: [220, 0.15, 0.061],
+    combo: [523, 660, 880], comboStep: 5, over: [392, 330, 262], melodyStep: 0.095, melodyLength: 0.11,
+    melodyGain: 0.065, rainSweep: [135, 420, 0.6, 0.19], floorGain: 0.001,
+    rescueSplash: [980, 260, 0.31, 0.23], rescueJetHz: 1220, rescueJetGain: 0.11,
+    rescuePitch: [98, 335], rescuePitchGain: 0.065, rescueThud: [76, 0.17, 0.22],
+    supplyPop: [2950, 470, 0.11, 0.18],
+    gulp: [480, 135, 0.18, 0.15], switchWeapon: [900, 0.04, 0.075],
+    cannonBoom: [145, 58, 0.36, 0.32]
+  },
+  // 所有节拍都落在音频时钟的十六分音符网格上。
+  musicConfig: {
+    volume: 0.35, effectsVolume: 0.6, bpm: 132, pollMs: 25, lookAhead: 0.1, startLead: 0.045,
+    minLead: 0.004, stepsPerBeat: 4, beatsPerBar: 4, barsPerLoop: 8, secondsPerMinute: 60,
+    attack: 0.005, release: 0.03, glide: 0.01, octave: 12, a4: 440, a4Midi: 69,
+    mixFade: 0.3, duckAttack: 0.035, duckRelease: 0.18, restGain: 0.55,
+    rainDuck: [0.3, 0.6], cannonDuck: [0.2, 1], fallGain: 0.1,
+    droneHz: 55, droneGain: 0.21, restartGap: 0.4, endFade: 0.32,
+    limiter: { threshold: -6, knee: 5, ratio: 5, attack: 0.003, release: 0.15 },
+    bass: { wave: "triangle", gain: 0.22, gate: 1.65 },
+    lead: { wave: "square", gain: 0.12 },
+    arp: { wave: "square", gain: 0.061, gate: 0.68 },
+    kick: { wave: "sine", pitch: [150, 45], duration: 0.08, gain: 0.9, decay: 0.23 },
+    snare: { duration: 0.06, cutoff: 1800, gain: 0.28 },
+    hat: { duration: 0.03, cutoff: 6000, gain: 0.15 },
+    fill: [0, 4, 6, 8, 10, 11, 12, 13, 14, 15], fillSoft: 0.64,
+    roots: [45, 41, 36, 43],
+    chords: [[69, 72, 76, 81], [65, 69, 72, 77], [67, 72, 76, 79], [67, 71, 74, 79]],
+    // 每项是格号、MIDI 音高、延音格数。旋律仅用 A 小调五声音阶。
+    melody: [
+      [[1, 76, 2], [4, 79, 1.25], [7, 81, 2.1], [10, 79, 1.5], [13, 76, 1.8]],
+      [[0, 72, 1.5], [3, 76, 2], [6, 74, 1.4], [9, 76, 2.2], [14, 81, 1.5]],
+      [[1, 79, 2], [5, 76, 1.6], [7, 79, 1.2], [10, 84, 2], [14, 81, 1.4]],
+      [[2, 79, 2], [6, 76, 2], [9, 72, 1.5], [12, 74, 0.9], [13, 76, 0.9], [14, 79, 0.9], [15, 81, 1.08]],
+      [[1, 81, 2.5], [5, 84, 1.4], [8, 79, 1.3], [11, 76, 2], [14, 79, 1.5]],
+      [[0, 81, 1.5], [3, 76, 2], [6, 74, 1.35], [9, 72, 1.8], [13, 76, 2]],
+      [[2, 79, 2], [5, 81, 1.5], [7, 84, 2.4], [11, 79, 1.6], [14, 76, 1.4]],
+      [[1, 74, 1.5], [4, 79, 2], [8, 76, 1.5], [12, 76, 0.9], [13, 79, 0.9], [14, 81, 0.9], [15, 84, 1.08]]
+    ]
+  },
+  // 新 HUD 与演出共用的像素坐标和字号。
+  overlay: {
+    chapter: [278, 22, 404, 56], chapterLabel: [480, 40, 16], chapterBar: [296, 60, 368, 5],
+    chapterBanner: [480, 158, 33], boss: [307, 88, 346, 45], bossLabel: [480, 100, 13],
+    bossBar: [323, 115, 314, 7], balancePanel: [706, 22, 232, 56], balanceLabel: [720, 40, 13],
+    balanceNumber: [924, 40, 13], balanceBar: [720, 58, 204, 8], laugh: [615, 201, 14],
+    prompt: [318, 472, 324, 54], promptLabel: [480, 506, 19], arrow: [480, 481, 9],
+    waveLabel: [480, 12, 12], bossDodge: [480, 506, 20],
+    rainSkill: [758, 418, 180, 31], cannonSkill: [758, 455, 180, 31],
+    skillText: [36, 15, 13], skillStatus: [-10, 15, 11], skillFill: [3, 27, 3],
+    skillIcon: [9, 8, 19, 15], skillGlowHz: 4, skillGlow: 0.28,
+    rainGlyph: [[2, 4, 3, 10], [8, 1, 3, 10], [14, 3, 3, 9]],
+    cannonGlyph: [[1, 6, 13, 5], [4, 4, 5, 9], [12, 5, 3, 7], [16, 7, 3, 3]],
+    tutorial: [164, 62, 632, 476], tutorialTitle: [480, 113, 44], tutorialIntro: [480, 160, 16],
+    tutorialRule: [205, 178, 550, 2], tutorialRows: [207, 209, 35], tutorialTextX: 455,
+    tutorialFont: 15,
+    bossHit: [480, 506, 20], fallReason: [480, 293, 23],
+    audience: [35, 94, 12], barrageMuted: [925, 95], mutedBox: [-12, -9, 24, 18],
+    mutedBubble: [-8, -5, 16, 10], mutedRule: [[-8, 7], [8, -7]],
+    shade: 0.69, floor: [480, 174, 86], altitude: [480, 256, 29],
+    qteBox: [260, 363, 440, 107], qteLabel: [480, 400, 29], qteBar: [296, 438, 368, 10],
+    rescue: [480, 306, 58], rescueTitle: [480, 306, 33], rescueBonus: [480, 350, 17],
+    rescueTip: [480, 336, 15], rescueLanding: [480, 61, 24], rescueRingWidth: 4,
+    statusText: [0, -23, 11], statusPad: [5, 3],
+    meterTick: 2
+  },
+  ui: {
+    margin: 22, drawEdge: 2, panel: [235, 84], weapon: [176, 84], bladderPanelExtra: 13,
+    panelShadow: [4, 4], panelAccent: 15, padding: 13,
+    meter: [222, 13], meterOffset: [13, 54],
+    // 100% 对应 1 L，满蓄力时点亮外框。
+    meterBorder: 2, meterGlow: 5, meterBlinkHz: 4, volumeDecimals: 2,
+    font: '"Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif',
+    mono: '"Cascadia Mono", Consolas, monospace',
+    aimGap: 5, aimArm: 13, aimDash: [4, 4], aimWidth: 2, aimOutline: 2, crossWidth: 3,
+    instruction: [480, 576, 12], instructionBox: [-126, -11, 252, 22],
+    scoreLabel: [19, 13], scoreValue: [53, 29], scoreMultiplier: [22, 17],
+    bladderLabel: [22, 14], bladderValue: [23, 21],
+    weaponTitle: [23, 24], weaponStats: [62, 12], weaponRule: [42, 1],
+    weaponColumns: [13, 65, 117], weaponValueOffset: 28,
+    weaponLabels: ["射速", "射程", "消耗"], weaponSweep: 0.2,
+    weaponSweepWidth: 36, weaponSweepAlpha: 0.23, weaponStatTime: 0.15, weaponStatSlide: 10
+  },
+  color: {
+    ink: "#111a20", panel: "#1a282f", panelBorder: "#4a626a",
+    light: "#eef3cb", text: "#c1d1c6", muted: "#859e99", blue: "#75eaff", blueLight: "#dcffff",
+    teal: "#57bdbd", warning: "#ffd383", rail: "#202e33", railLight: "#acbdb3",
+    roof: "#34454a", roofLine: "#2c3b40", roofLight: "#44565a",
+    fascia: "#253338", concrete: "#B7BCBE", tileLine: "#A1A9AD", tileLight: "#CCD1D3",
+    lane: "#D6DADC", shadow: "#69787F", plant: "#41695e", leaf: "#72a48a",
+    skin: ["#f6cb9b", "#e6a578", "#ab755e", "#f3d4ad"],
+    clothes: ["#956688", "#A381B7", "#7C9C80", "#447E74", "#8F7964", "#777D85"],
+    waterMain: "#F5C542", waterShine: "#FFE07A", waterShade: "#D19A21", waterOutline: "#8A6410",
+    soaked: "#E8D08A", bladderAmber: "#F2C230", bladderFlashDim: "#E2DED0",
+    gold: "#ffc95b", goldLight: "#fff1b7", red: "#f45d5d", darkRed: "#752f3e", green: "#7add9b",
+    white: "#f7ffff", umbrella: "#d47095", facadeGlass: "#151f30",
+    policeUniform: "#1F2A44", policeRed: "#D9443F", policeGray: "#697279"
+  }
+};
+
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d", { alpha: false });
+const background = document.createElement("canvas");
+background.width = CONFIG.width;
+background.height = CONFIG.height;
+const scene = background.getContext("2d", { alpha: false });
+const { width: W, height: H, plaza, roof, crowd, water, score, ui, color } = CONFIG;
+const { stages, police, truck, balanceRules, ultimate, cannon, fall, revive, supply, audience, wave, barrage, fx, audio, musicConfig, overlay } = CONFIG;
+const { feedback, cameo, result } = CONFIG;
+const facadeLayer = document.createElement("canvas");
+facadeLayer.width = W;
+facadeLayer.height = H;
+const facadeContext = facadeLayer.getContext("2d", { alpha: false });
+const scoreFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: score.decimals });
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const sample = ([min, max]) => min + Math.random() * (max - min);
+const pick = (values) => values[Math.floor(Math.random() * values.length)];
+const lerp = (start, end, t) => start + (end - start) * t;
+const smooth = (t) => t * t * (3 - 2 * t);
+const aim = { x: W / 2, y: (plaza.top + H) / 2 };
+const people = [];
+const shots = [];
+const splashes = [];
+const puddles = [];
+const officers = [];
+const wetParticles = [];
+const hitLabels = [];
+const cameoDeck = [];
+const rainStreaks = [];
+const supplySlots = Array.from({ length: supply.max }, () => ({ type: null, x: 0, y: 0, hp: 0,
+  hitAt: -Infinity, brokenAt: -Infinity }));
+const flyingCans = [];
+const barrageSlots = Array.from({ length: barrage.max }, () => ({ text: "", width: 0, x: 0, y: 0, speed: 0, order: 0 }));
+const barrageEvents = Object.keys(barrage.lines).filter((key) => key !== "idle");
+const barrageTiming = Object.fromEntries(barrageEvents.map((key) => [key, { last: -Infinity, pending: 0 }]));
+const barrageWidths = new Map();
+const barrageFont = `700 ${barrage.font}px ${ui.font}`;
+const barrageRows = [];
+for (let y = barrage.y[0]; y <= barrage.y[1]; y += barrage.laneStep) {
+  if (Math.abs(y - H / 2) >= barrage.centerRadius + barrage.font / 2) barrageRows.push(y);
+}
+if (barrageRows.at(-1) !== barrage.y[1] && barrage.y[1] - H / 2 >= barrage.centerRadius + barrage.font / 2) {
+  barrageRows.push(barrage.y[1]);
+}
+let wavePhase = 0;
+let waveChangedAt = 0;
+let audienceCount = 0;
+let audienceDisplay = 0;
+let audienceLabel = "";
+let barrageVisible = true;
+let barrageOrder = 0;
+let nextAmbient = Infinity;
+let rainSupply = 0;
+let wetCount = 0;
+let soakedCount = 0;
+let bossFalls = 0;
+let audiencePeak = 0;
+let checkpointSeen = false;
+let resultTime = 0;
+let highScore = readHighScore();
+let newRecord = false;
+let paused = false;
+let chargeReleasedWhilePaused = false;
+let lastAimHitAt = -Infinity;
+let soakFlashFrames = 0;
+let hitPitch = new WeakMap();
+let cannonStow = null;
+let lastCannonCancel = -Infinity;
+let fallCameo = null;
+let previousCameo = null;
+let gameState = "menu";
+let stageIndex = 0;
+let bannerAt = 0;
+let difficulty = 0;
+let highestCombo = 0;
+let balance = balanceRules.max;
+let lastDamageAt = -Infinity;
+let damageSource = null;
+let nextOfficer = Infinity;
+let boss = null;
+let explosion = null;
+let rainAt = -Infinity;
+let lastRainUse = -Infinity;
+let lastCannonUse = -Infinity;
+let cannonCharge = null;
+let cannonBeam = null;
+let cannonFlashFrames = 0;
+let fallingTime = 0;
+let rescueAt = -Infinity;
+let revival = null;
+let rescueCount = 0;
+let mousePosition = null;
+let sound = null;
+let musicEnabled = true;
+let bladder = water.capacity;
+let scoreUnits = 0;
+let combo = 0;
+let lastHit = -Infinity;
+let clock = 0;
+let spawnAcc = 0;
+let emitAcc = 0;
+let firing = false;
+let weaponMode = 0;
+let previousWeapon = 0;
+let weaponChangedAt = -Infinity;
+let scatterSparkleAt = -Infinity;
+const scatterDots = Array.from({ length: water.modes[1].dots }, () => ({ x: 0, y: 0, spreadRoll: 0, opacity: 0 }));
+let contactId = null;
+let ratioX = 1;
+let ratioY = 1;
+
+function rect(g, x, y, w, h, fill) {
+  g.fillStyle = fill;
+  g.fillRect(Math.round(x), Math.round(y), w, h);
+}
+
+function detail(g, x, y, [left, top, width, height], fill) {
+  rect(g, x + left, y + top, width, height, fill);
+}
+
+function label(value, x, y, size, fill, { mono = false, align = "left", weight = 700 } = {}) {
+  ctx.font = `${weight} ${size}px ${mono ? ui.mono : ui.font}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = fill;
+  ctx.fillText(value, Math.round(x), Math.round(y));
+}
+
+function drawScene() {
+  rect(scene, 0, plaza.top, W, H - plaza.top, color.concrete);
+  scene.save();
+  scene.beginPath();
+  scene.rect(0, plaza.top, W, H - plaza.top);
+  scene.clip();
+  for (let y = plaza.top + plaza.seamStart, row = 0; y < H; y += plaza.tile, row++) {
+    rect(scene, 0, y, W, plaza.seamWidth, color.tileLine);
+    for (let x = (row % 2) * (plaza.tile / 2); x < W; x += plaza.tile) {
+      rect(scene, x, y, plaza.seamWidth, plaza.tile, color.tileLine);
+      if ((x + row * plaza.chipRows) % plaza.chipRepeat === 0) {
+        detail(scene, x, y, plaza.tileChip, color.tileLight);
+      }
+    }
+  }
+  const [dashLength, dashWidth] = plaza.laneDash;
+  for (const y of plaza.horizontalLanes) {
+    for (let x = plaza.laneStart; x < W; x += plaza.laneStep) rect(scene, x, y, dashLength, dashWidth, color.lane);
+  }
+  for (const x of plaza.verticalLanes) {
+    for (let y = plaza.top + plaza.laneTop; y < H; y += plaza.laneStep) rect(scene, x, y, dashWidth, dashLength, color.lane);
+  }
+  rect(scene, 0, plaza.top, W, plaza.wallShadow, color.shadow);
+  for (const [x, y] of plaza.islands) {
+    detail(scene, x, y, plaza.islandShadow, color.shadow);
+    rect(scene, x, y, ...plaza.islandSize, color.fascia);
+    detail(scene, x, y, plaza.islandRim, color.tileLight);
+    detail(scene, x, y, plaza.islandSoil, color.plant);
+    for (let offset = plaza.leafStart; offset < plaza.leafEnd; offset += plaza.leafStep) {
+      detail(scene, x + offset, y, plaza.leaf, color.leaf);
+      detail(scene, x + offset, y, plaza.leafShadow, color.shadow);
+    }
+  }
+  scene.restore();
+
+  rect(scene, 0, 0, W, roof.edge, color.roof);
+  for (let y = roof.seamStart, row = 0; y < roof.edge; y += roof.tile, row++) {
+    rect(scene, 0, y, W, roof.seamWidth, color.roofLine);
+    for (let x = (row % 2) * (roof.tile / 2); x < W; x += roof.tile) {
+      rect(scene, x, y, roof.seamWidth, roof.tile, color.roofLine);
+      detail(scene, x, y, roof.tileChip, color.roofLight);
+    }
+  }
+  const [unitX, unitY] = roof.unit;
+  detail(scene, unitX, unitY, roof.unitShadow, color.roofLine);
+  detail(scene, unitX, unitY, roof.unitBase, color.fascia);
+  detail(scene, unitX, unitY, roof.unitCover, color.rail);
+  detail(scene, unitX, unitY, roof.unitHighlight, color.railLight);
+  const grille = roof.grille;
+  for (let x = grille.start; x < grille.end; x += grille.step) {
+    rect(scene, unitX + x, unitY + grille.top, grille.width, grille.height, color.roofLight);
+  }
+  for (const [x, y] of roof.vents) {
+    detail(scene, x, y, roof.ventShadow, color.roofLine);
+    detail(scene, x, y, roof.ventBase, color.fascia);
+    detail(scene, x, y, roof.ventHighlight, color.muted);
+    detail(scene, x, y, roof.ventGrille, color.roofLight);
+  }
+  rect(scene, 0, roof.edge, W, plaza.top - roof.edge, color.fascia);
+  rect(scene, 0, roof.edge - roof.coping, W, roof.coping, color.railLight);
+  rect(scene, 0, roof.edge + roof.bandTop, W, roof.bandHeight, color.roofLight);
+  for (let x = 0; x < W; x += roof.postSpacing) {
+    detail(scene, x, roof.edge, roof.wallJoint, color.rail);
+    detail(scene, x, roof.railTop, roof.post, color.rail);
+    detail(scene, x, roof.railTop, roof.postHighlight, color.muted);
+  }
+  rect(scene, 0, roof.railBottom, W, roof.bottomRailHeight, color.rail);
+  rect(scene, 0, roof.railTop, W, roof.topRailHeight, color.rail);
+  rect(scene, 0, roof.railTop, W, roof.railHighlight, color.railLight);
+  const stripes = roof.stripes;
+  for (let i = 0; i < stripes.count; i++) {
+    rect(scene, stripes.left + i * stripes.step, stripes.top, stripes.width, stripes.height, color.warning);
+  }
+}
+
+function newPerson(initial = false) {
+  let x;
+  let y;
+  do {
+    x = sample([0, W]);
+    y = sample([plaza.top, H]);
+  } while (initial && inPlanter(x, y));
+  if (!initial) {
+    switch (Math.floor(Math.random() * 4)) {
+      case 0: x = -crowd.entryInset; break;
+      case 1: x = W + crowd.entryInset; break;
+      case 2: y = plaza.top - crowd.entryInset; break;
+      case 3: y = H + crowd.entryInset; break;
+    }
+  }
+  const inward = Math.atan2((plaza.top + H) / 2 - y, W / 2 - x);
+  return {
+    x, y, size: pick(crowd.size), speed: sample(crowd.speed),
+    angle: inward + sample([-crowd.wander, crowd.wander]),
+    turn: sample(crowd.turnAfter), age: initial ? sample(crowd.initialAge) : 0,
+    lifespan: sample(crowd.lifespan), phase: sample([0, Math.PI * 2]),
+    skin: pick(color.skin), shirt: pick(color.clothes), wetAt: -Infinity,
+    umbrella: false, blockedAt: -Infinity, splashAt: -Infinity
+  };
+}
+
+function inPlanter(x, y) {
+  const [width, height] = plaza.islandSize;
+  return plaza.islands.some(([left, top]) => x >= left && x < left + width && y >= top && y < top + height);
+}
+
+function isWavePeak(time = clock) {
+  return time % wave.duration < wave.peak;
+}
+
+function updateWave() {
+  const phase = Math.floor(clock / wave.duration) * 2 + Number(!isWavePeak());
+  if (phase === wavePhase) return;
+  wavePhase = phase;
+  waveChangedAt = clock;
+  if (!isWavePeak()) trySupplySpawn();
+}
+
+function sendPersonOffstage(p) {
+  const distances = [p.x, W - p.x, p.y - plaza.top, H - p.y];
+  const edge = distances.indexOf(Math.min(...distances));
+  p.angle = [Math.PI, 0, -Math.PI / 2, Math.PI / 2][edge];
+  p.leaving = true;
+}
+
+function movePeople(dt) {
+  const peak = isWavePeak();
+  if (people.length > wave.crowdCap) {
+    const excess = people.length - wave.crowdCap - people.reduce((count, p) => count + Number(!!p.leaving), 0);
+    if (excess > 0) {
+      const distance = (p) => (p.x - W / 2) ** 2 + (p.y - H) ** 2;
+      const farthest = people.filter((p) => !p.leaving).sort((a, b) => distance(b) - distance(a));
+      for (let i = 0; i < excess; i++) sendPersonOffstage(farthest[i]);
+    }
+  }
+  for (let i = people.length - 1; i >= 0; i--) {
+    const p = people[i];
+    p.age += dt;
+    if (!peak && p.age >= p.lifespan && !p.leaving) sendPersonOffstage(p);
+    if (!p.leaving) {
+      p.turn -= dt;
+      if (p.turn <= 0) {
+        p.angle += sample([-crowd.wander, crowd.wander]);
+        p.turn = sample(crowd.turnAfter);
+      }
+      if (p.age < p.lifespan) {
+        const inside = p.x >= crowd.entryInset && p.x <= W - crowd.entryInset &&
+                       p.y >= plaza.top + crowd.entryInset && p.y <= H - crowd.entryInset;
+        if (!inside) p.angle = Math.atan2((plaza.top + H) / 2 - p.y, W / 2 - p.x);
+      }
+    }
+    const stride = p.speed * dt * stages.list[stageIndex].speed;
+    const x = p.x + Math.cos(p.angle) * stride;
+    const y = p.y + Math.sin(p.angle) * stride;
+    if (inPlanter(x, y)) {
+      p.angle += Math.PI / 2;
+    } else {
+      p.x = x;
+      p.y = y;
+    }
+    const outside = p.x < -crowd.exitMargin || p.x > W + crowd.exitMargin ||
+                    p.y < plaza.top - crowd.exitMargin || p.y > H + crowd.exitMargin;
+    if (outside || p.age > p.lifespan * crowd.maxAgeFactor) people.splice(i, 1);
+  }
+  const stage = stages.list[stageIndex];
+  const target = Math.min(crowdTarget(), wave.crowdCap);
+  if (!peak || people.length >= target) {
+    spawnAcc = 0;
+    return;
+  }
+  const festivalRate = stageIndex === stages.list.length - 1 ? target * stages.festivalTurnover : 0;
+  const scoreRate = scoreAudience() * audience.spawnGain;
+  spawnAcc += dt * wave.spawnBoost * (stage.spawnRate + festivalRate + scoreRate) * (1 + difficulty * fall.targetGain);
+  while (spawnAcc >= 1 && people.length < target) {
+    const p = newPerson();
+    if (stage.umbrellas) {
+      const armed = people.reduce((count, person) => count + Number(person.umbrella), 0);
+      p.umbrella = armed < Math.round((people.length + 1) * stages.umbrellaShare);
+    }
+    people.push(p);
+    spawnAcc--;
+  }
+}
+
+function crowdTarget() {
+  const stage = stages.list[stageIndex];
+  const growth = stageIndex === stages.list.length - 1
+    ? (clock - stageIndex * stages.duration) * stages.festivalGrowth : 0;
+  return Math.round((stage.target + growth) * (1 + difficulty * fall.targetGain)) + scoreAudience();
+}
+
+function scoreAudience() {
+  return Math.floor(scoreUnits / (score.scale * audience.pointsPerPerson));
+}
+
+function updateAudience(dt) {
+  const gap = Math.max(0, crowdTarget() - audienceCount);
+  audienceCount += Math.min(gap, dt * (audience.minRoll + gap * audience.rollGain));
+  const shown = Math.floor(audienceCount);
+  if (shown === audienceDisplay && audienceLabel) return;
+  audienceDisplay = shown;
+  audiencePeak = Math.max(audiencePeak, shown);
+  audienceLabel = `围观 ${scoreFormat.format(shown)} 人`;
+}
+
+function plazaY(gy) {
+  return lerp(plaza.top, H, gy);
+}
+
+function isSupplySite(x, y) {
+  const truckBand = supply.truckLanePad + Math.max(-truck.body[1], truck.body[1] + truck.body[3]);
+  if (Math.abs(y - plazaY(truck.gy)) < truckBand || inPlanter(x, y)) return false;
+  return !supplySlots.some((slot) => slot.type &&
+    Math.hypot(slot.x - x, slot.y - y) < supply.spacing);
+}
+
+function trySupplySpawn() {
+  const slot = supplySlots.find((site) => !site.type);
+  if (!slot) return;
+  for (let i = 0; i < supply.attempts; i++) {
+    const x = (1 + sample(supply.gx)) * W / 2;
+    const y = plazaY(sample(supply.gy));
+    if (!isSupplySite(x, y)) continue;
+    placeSupply(slot, x, y);
+    return;
+  }
+  // 随机点都被占用时扫描合法网格，确保喘息段能补上这个空位。
+  for (let y = plazaY(supply.gy[0]); y <= plazaY(supply.gy[1]); y += supply.spacing / 2) {
+    for (let x = W * (1 + supply.gx[0]) / 2; x <= W * (1 + supply.gx[1]) / 2; x += supply.spacing / 2) {
+      if (!isSupplySite(x, y)) continue;
+      placeSupply(slot, x, y);
+      return;
+    }
+  }
+}
+
+function placeSupply(slot, x, y) {
+  hitPitch.delete(slot);
+  slot.x = x;
+  slot.y = y;
+  slot.hp = supply.hp;
+  slot.hitAt = slot.brokenAt = -Infinity;
+  slot.type = pick(supply.types);
+}
+
+function breakSupply(slot) {
+  slot.type = null;
+  slot.hp = 0;
+  slot.brokenAt = clock;
+  supply.canOffsets.forEach((offset, i) => {
+    flyingCans.push({ x: slot.x, y: slot.y - supply.height / 2, targetX: W / 2 + offset,
+      arc: supply.canArcs[i], spin: supply.canSpin[i], at: clock + i * supply.canStagger, arrived: false });
+  });
+  playWaterNoise(audio.supplyPop);
+  queueBarrage("supply");
+}
+
+function hitSupplies(shot, radius) {
+  for (const slot of supplySlots) {
+    if (!slot.type) continue;
+    const dx = Math.max(0, Math.abs(shot.x - slot.x) - supply.width / 2);
+    const dy = shot.y - clamp(shot.y, slot.y - supply.height, slot.y);
+    if (dx * dx + dy * dy > radius * radius) continue;
+    slot.hp--;
+    slot.hitAt = clock;
+    registerHit(slot, "supply");
+    if (slot.hp === 0) breakSupply(slot);
+  }
+}
+
+function updateSupplies() {
+  for (let i = flyingCans.length - 1; i >= 0; i--) {
+    const can = flyingCans[i];
+    const age = clock - can.at - supply.canFlight;
+    if (age < 0) continue;
+    if (!can.arrived) {
+      can.arrived = true;
+      // 暴雨结束时再结算演出期间收到的饮料。
+      if (rainAt !== -Infinity) rainSupply += supply.canValue;
+      else bladder = Math.min(ultimate.charge, bladder + supply.canValue);
+      playGulp();
+    }
+    if (age >= supply.captionTime) flyingCans.splice(i, 1);
+  }
+}
+
+function endRain() {
+  bladder = Math.min(ultimate.charge, ultimate.remainder + rainSupply);
+  rainAt = -Infinity;
+  rainSupply = 0;
+  rainStreaks.length = 0;
+}
+
+function spawnBarrage(kind) {
+  let slot = barrageSlots[0];
+  for (const candidate of barrageSlots) {
+    if (!candidate.text) { slot = candidate; break; }
+    if (candidate.order < slot.order) slot = candidate;
+  }
+  const text = pick(barrage.lines[kind]);
+  if (!barrageWidths.has(text)) {
+    ctx.font = barrageFont;
+    barrageWidths.set(text, ctx.measureText(text).width);
+  }
+  const rowStart = Math.floor(Math.random() * barrageRows.length);
+  let y = barrageRows[rowStart];
+  for (let i = 0; i < barrageRows.length; i++) {
+    const row = barrageRows[(rowStart + i) % barrageRows.length];
+    const occupied = barrageSlots.some((other) => other !== slot && other.text && other.y === row &&
+      other.x + other.width > W - barrage.edgeGap);
+    if (!occupied) { y = row; break; }
+  }
+  slot.text = text;
+  slot.width = barrageWidths.get(text);
+  slot.x = W + barrage.edgeGap;
+  slot.y = y;
+  slot.speed = sample(barrage.speed);
+  slot.order = ++barrageOrder;
+  nextAmbient = clock + sample(barrage.idle);
+}
+
+function queueBarrage(kind) {
+  const event = barrageTiming[kind];
+  if (clock - event.last >= barrage.cooldown && event.pending === 0) {
+    spawnBarrage(kind);
+    event.last = clock;
+  } else {
+    event.pending = Math.min(barrage.maxPending, event.pending + 1);
+  }
+}
+
+function updateBarrage(dt) {
+  for (const slot of barrageSlots) {
+    if (!slot.text) continue;
+    slot.x -= slot.speed * dt;
+    if (slot.x + slot.width < -barrage.edgeGap) slot.text = "";
+  }
+  for (const kind of barrageEvents) {
+    const event = barrageTiming[kind];
+    if (!event.pending || clock - event.last < barrage.cooldown) continue;
+    spawnBarrage(kind);
+    event.last = clock;
+    event.pending--;
+  }
+  if (clock >= nextAmbient) spawnBarrage("idle");
+}
+
+function enterStage(index) {
+  if (index > 0 && index !== stageIndex) requestChapterMusic();
+  const previousShoutInterval = shoutInterval();
+  stageIndex = index;
+  bannerAt = clock;
+  if (stages.list[index].umbrellas) {
+    // 按比例分散给现有路人，后续从广场边缘补充。
+    let assigned = 0;
+    people.forEach((p, i) => {
+      p.umbrella = assigned < Math.round((i + 1) * stages.umbrellaShare);
+      if (p.umbrella) assigned++;
+    });
+  }
+  if (index === police.stage) {
+    while (officers.length < police.initial) addOfficer();
+    nextOfficer = clock + police.joinInterval;
+  } else if (index > police.stage) {
+    retimeOfficerShouts(previousShoutInterval);
+  }
+  if (index === truck.stage && !boss) spawnTruck(1);
+}
+
+function addOfficer() {
+  const gx = police.gx[officers.length];
+  const interval = shoutInterval();
+  let delay = interval;
+  if (officers.length) {
+    // 把新警察排在一轮喊话中最大的空档，旧警察各自的计时继续走。
+    const phases = officers.map((officer) => ((officer.nextShout - clock) % interval + interval) % interval)
+      .sort((a, b) => a - b);
+    let largestGap = 0;
+    for (let i = 0; i < phases.length; i++) {
+      const following = phases[i + 1] ?? phases[0] + interval;
+      const gap = following - phases[i];
+      if (gap <= largestGap) continue;
+      largestGap = gap;
+      delay = interval + (phases[i] + gap / 2) % interval;
+    }
+  }
+  officers.push({
+    x: W * gx, y: plazaY(police.gy), size: police.size, wetAt: -Infinity,
+    nextShout: clock + delay, shoutedAt: -Infinity, silentUntil: -Infinity,
+    skin: color.skin[0]
+  });
+}
+
+function spawnTruck(wave) {
+  boss = {
+    wave, gx: truck.gx[0], y: plazaY(truck.gy), hp: truck.hp, direction: 1,
+    nextAttack: clock + truck.interval, respawnAt: Infinity, dodged: false,
+    flashAt: -Infinity, dodgeAt: -Infinity, jetAt: -Infinity, hitAt: -Infinity, jetX: 0
+  };
+}
+
+function shoutInterval() {
+  const index = Math.max(0, stageIndex - police.stage);
+  return police.shout[index] * fall.shoutFactor ** difficulty;
+}
+
+function retimeOfficerShouts(previousInterval) {
+  const ratio = shoutInterval() / previousInterval;
+  for (const officer of officers) {
+    officer.nextShout = clock + Math.max(0, officer.nextShout - clock) * ratio;
+  }
+}
+
+function bossX() {
+  return W * (boss.gx - truck.gx[0]) / (truck.gx[1] - truck.gx[0]);
+}
+
+function bossWarning() {
+  return boss && boss.hp > 0 && clock >= boss.nextAttack - truck.warning;
+}
+
+function damageBalance(amount, source) {
+  balance = Math.max(0, balance - amount);
+  lastDamageAt = clock;
+  damageSource = source;
+  if (balance === 0) beginFall();
+}
+
+function damageBoss(amount, impactPoints = false) {
+  if (!boss || boss.hp === 0) return;
+  const previousMarks = Math.floor((truck.hp - boss.hp) / barrage.bossStep);
+  boss.hp = Math.max(0, boss.hp - amount);
+  boss.flashAt = clock;
+  if (impactPoints) scoreUnits += truck.points * score.scale;
+  const marks = Math.floor((truck.hp - boss.hp) / barrage.bossStep);
+  for (let i = previousMarks; i < marks; i++) queueBarrage("boss");
+  if (boss.hp === 0) {
+    scoreUnits += truck.defeatPoints * score.scale;
+    explosion = { x: bossX(), y: boss.y, at: clock };
+    if (boss.wave < truck.maxPerRun) boss.respawnAt = clock + truck.respawnDelay;
+  }
+}
+
+function updateEnemies(dt) {
+  if (clock >= nextOfficer) {
+    addOfficer();
+    nextOfficer = officers.length < police.gx.length ? clock + police.joinInterval : Infinity;
+  }
+  for (const officer of officers) {
+    if (clock < officer.nextShout) continue;
+    officer.nextShout += shoutInterval();
+    if (clock < officer.silentUntil || !isWavePeak()) continue;
+    officer.shoutedAt = clock;
+    playTone(audio.police, "square");
+    damageBalance(police.loss, "police");
+    if (gameState !== "playing") return;
+  }
+  if (boss && clock >= boss.respawnAt) spawnTruck(boss.wave + 1);
+  if (!boss || boss.hp === 0) return;
+  boss.gx += boss.direction * truck.speed * dt;
+  const edge = boss.direction > 0 ? truck.gx[1] : truck.gx[0];
+  if (boss.direction * (boss.gx - edge) > 0) {
+    boss.gx = 2 * edge - boss.gx;
+    boss.direction *= -1;
+  }
+  if (clock < boss.nextAttack) return;
+  boss.jetAt = clock;
+  boss.jetX = bossX();
+  const hit = !boss.dodged;
+  boss.nextAttack += truck.interval;
+  boss.dodged = false;
+  if (hit) {
+    boss.hitAt = clock;
+    queueBarrage("hit");
+    damageBalance(truck.loss, "truck");
+  }
+}
+
+function wetPerson(p) {
+  if (p.wetAt === -Infinity) wetCount++;
+  p.wetAt = clock;
+  if (clock - p.splashAt < crowd.jumpTime) return;
+  p.splashAt = clock;
+  puddles.push({ x: p.x, y: p.y + water.puddleOffset, at: clock });
+  const count = Math.round(sample(fx.wetCount));
+  for (let i = 0; i < count; i++) {
+    wetParticles.push({ x: p.x, y: p.y - p.size, at: clock, vx: sample(fx.wetVX), vy: sample(fx.wetVY) });
+  }
+}
+
+function registerSoak(p, immediately = false) {
+  const before = p.soakHits ?? 0;
+  if (before >= feedback.soakHits) return;
+  p.soakHits = immediately ? feedback.soakHits : before + 1;
+  if (p.soakHits < feedback.soakHits) return;
+  soakedCount++;
+  if (immediately) return;
+  scoreUnits += feedback.soakPoints * score.scale;
+  soakFlashFrames = feedback.soakFrames;
+  addHitLabel(p.x, p.y - p.size - feedback.labelLift, `湿透 +${feedback.soakPoints}`);
+}
+
+function addHitLabel(x, y, value) {
+  hitLabels.push({ x, y, value, at: clock });
+}
+
+function registerHit(target, kind) {
+  lastAimHitAt = clock;
+  let pitch = hitPitch.get(target);
+  if (!pitch) {
+    pitch = { at: -Infinity, audibleAt: -Infinity, step: 0 };
+    hitPitch.set(target, pitch);
+  }
+  pitch.step = clock - pitch.at >= feedback.pitchReset ? 0 : Math.min(feedback.pitchCap, pitch.step + 1);
+  pitch.at = clock;
+  const audibleAt = Math.max(clock, pitch.audibleAt + feedback.audioGap);
+  if (audibleAt - clock > feedback.audioLead) return;
+  pitch.audibleAt = audibleAt;
+  playImpactTone(kind, pitch.step, audibleAt - clock);
+}
+
+function multiplierUnits() {
+  return Math.min(score.multiplierCap * score.scale, score.scale + combo * score.multiplierStep);
+}
+
+function impact(shot) {
+  const radius = shot.radius ?? water.modes[0].radius;
+  const radiusSquared = radius * radius;
+  hitSupplies(shot, radius);
+  let hits = 0;
+  for (const p of people) {
+    const dx = p.x - shot.x;
+    const dy = p.y - shot.y;
+    if (dx * dx + dy * dy > radiusSquared) continue;
+    registerHit(p, "civilian");
+    if (p.umbrella) {
+      p.umbrella = false;
+      p.blockedAt = clock;
+      continue;
+    }
+    wetPerson(p);
+    registerSoak(p);
+    hits++;
+  }
+  for (const p of officers) {
+    const dx = p.x - shot.x;
+    const dy = p.y - shot.y;
+    if (dx * dx + dy * dy > radiusSquared) continue;
+    p.silentUntil = clock + police.silence;
+    p.wetAt = clock;
+    registerHit(p, "officer");
+    registerSoak(p);
+  }
+  if (boss && boss.hp > 0) {
+    const [left, top, width, height] = truck.body;
+    const dx = shot.x - bossX();
+    const dy = shot.y - boss.y;
+    if (Math.hypot(dx - clamp(dx, left, left + width), dy - clamp(dy, top, top + height)) <= radius) {
+      const previousScore = scoreUnits;
+      registerHit(boss, "truck");
+      damageBoss(truck.hitDamage, true);
+      addHitLabel(shot.x, shot.y - feedback.labelLift, "+" + formatScore(scoreUnits - previousScore));
+    }
+  }
+  let points = 0;
+  if (hits) {
+    combo = clock - lastHit <= score.comboWindow ? combo + 1 : 0;
+    highestCombo = Math.max(highestCombo, combo);
+    lastHit = clock;
+    points = (score.first + (hits - 1) * score.extra) * multiplierUnits();
+    scoreUnits += points;
+    addHitLabel(shot.x, shot.y - feedback.labelLift, "+" + formatScore(points));
+    if (combo && combo % audio.comboStep === 0) playMelody(audio.combo);
+    if (barrage.comboMarks.includes(combo)) queueBarrage("combo");
+  }
+  splashes.push(makeSplash(shot.x, shot.y, clock, radius, shot.falloff));
+}
+
+function makeSplash(x, y, at, radius = water.radius, falloff = 0) {
+  const scatter = water.modes[1];
+  const count = Math.round(water.droplets * lerp(1, scatter.farParticleRatio, falloff));
+  return {
+    x, y, at, radius,
+    size: Math.round(lerp(water.dropletSize, scatter.farParticleSize, falloff)),
+    ringOpacity: lerp(1, scatter.farRingOpacity, falloff),
+    drops: Array.from({ length: count }, () => ({
+      angle: sample([0, Math.PI * 2]), spread: sample(water.dropletSpread), lift: sample(water.dropletLift)
+    }))
+  };
+}
+
+function scatterLandingY(y) {
+  // 仅限制画布边界和屏幕下缘，不限制远处射程。
+  return clamp(y, 0, plazaY(water.modes[1].bottomGy));
+}
+
+function scatterFalloff(y) {
+  const mode = water.modes[1];
+  const gy = (y - plaza.top) / (H - plaza.top);
+  return clamp((mode.nearGy - gy) / (mode.nearGy - mode.farGy), 0, 1);
+}
+
+function scatterSpread(falloff, roll) {
+  const mode = water.modes[1];
+  return lerp(lerp(...mode.spread, roll), lerp(...mode.farSpread, roll), falloff);
+}
+
+function emitCluster(at) {
+  const mode = water.modes[weaponMode];
+  const startY = water.originY;
+  const centerX = W / 2;
+  if (weaponMode === 0) {
+    for (let i = 0; i < mode.count; i++) {
+      const startX = centerX + sample(water.nozzleJitter);
+      const x = clamp(aim.x + sample(water.targetJitter), 0, W);
+      const y = clamp(aim.y + sample(water.targetJitter), plaza.top, H);
+      shots.push({ startX, startY, x, y, at, duration: mode.flight, radius: mode.radius });
+    }
+    return;
+  }
+
+  const heading = Math.atan2(aim.y - startY, aim.x - centerX);
+  const halfAngle = mode.halfAngle * Math.PI / 180;
+  const reach = Math.hypot(aim.x - centerX, aim.y - startY) / 2 + water.arc;
+  const diskRadius = scatterSpread(scatterFalloff(aim.y), Math.random());
+  for (let i = 0; i < mode.count; i++) {
+    const fan = heading + lerp(-halfAngle, halfAngle, i / (mode.count - 1));
+    // 极坐标半径用均匀随机数的平方根，避免圆心过密。
+    const angle = Math.random() * 2 * Math.PI;
+    const distance = diskRadius * Math.sqrt(Math.random());
+    const x = clamp(aim.x + Math.cos(angle) * distance, 0, W);
+    const intendedY = aim.y + Math.sin(angle) * distance;
+    // 衰减取边缘安全修正前的落点，让瞄准近端仍可获得完整的溅射半径。
+    const falloff = scatterFalloff(intendedY);
+    const y = scatterLandingY(intendedY);
+    shots.push({ startX: centerX, startY, x, y, at, duration: mode.flight,
+      radius: lerp(mode.radius, mode.farRadius, falloff), falloff,
+      controlX: centerX + Math.cos(fan) * reach, controlY: startY + Math.sin(fan) * reach });
+  }
+}
+
+function updateScatterPreview() {
+  if (weaponMode !== 1 || clock < scatterSparkleAt) return;
+  const mode = water.modes[1];
+  scatterSparkleAt = clock + mode.sparkleInterval;
+  for (const dot of scatterDots) {
+    const angle = Math.random() * 2 * Math.PI;
+    const distance = Math.sqrt(Math.random());
+    dot.x = Math.cos(angle) * distance;
+    dot.y = Math.sin(angle) * distance;
+    dot.spreadRoll = Math.random();
+    dot.opacity = sample(mode.dotOpacity);
+  }
+}
+
+function setWeaponMode(mode, audible = true) {
+  if (mode === weaponMode) return;
+  previousWeapon = weaponMode;
+  weaponMode = mode;
+  weaponChangedAt = clock;
+  scatterSparkleAt = -Infinity;
+  syncAim();
+  updateScatterPreview();
+  if (audible) playTone(audio.switchWeapon, "square");
+}
+
+function startGame() {
+  paused = chargeReleasedWhilePaused = false;
+  sound?.ac.resume().catch(() => {});
+  release();
+  gameState = "playing";
+  for (const list of [people, shots, splashes, puddles, officers, wetParticles, hitLabels, rainStreaks, flyingCans]) list.length = 0;
+  for (const slot of supplySlots) {
+    slot.type = null;
+    slot.hp = 0;
+    slot.hitAt = slot.brokenAt = -Infinity;
+  }
+  for (const slot of barrageSlots) slot.text = "";
+  for (const kind of barrageEvents) {
+    barrageTiming[kind].last = -Infinity;
+    barrageTiming[kind].pending = 0;
+  }
+  clock = spawnAcc = scoreUnits = combo = highestCombo = wetCount = difficulty = fallingTime = rescueCount = 0;
+  lastHit = lastDamageAt = rescueAt = rainAt = -Infinity;
+  lastAimHitAt = lastCannonCancel = -Infinity;
+  hitPitch = new WeakMap();
+  soakedCount = bossFalls = audiencePeak = resultTime = soakFlashFrames = 0;
+  checkpointSeen = newRecord = false;
+  fallCameo = null;
+  damageSource = null;
+  nextOfficer = Infinity;
+  boss = explosion = null;
+  revival = null;
+  wavePhase = waveChangedAt = 0;
+  lastRainUse = lastCannonUse = -Infinity;
+  cannonCharge = cannonBeam = cannonStow = null;
+  cannonFlashFrames = 0;
+  nextAmbient = sample(barrage.idle);
+  barrageOrder = rainSupply = 0;
+  bladder = water.capacity;
+  weaponMode = previousWeapon = 0;
+  weaponChangedAt = scatterSparkleAt = -Infinity;
+  balance = balanceRules.max;
+  aim.x = W / 2;
+  aim.y = (plaza.top + H) / 2;
+  mousePosition = null;
+  resetAudio();
+  enterStage(0);
+  restartMusic();
+  audienceCount = crowdTarget();
+  audienceLabel = "";
+  updateAudience(0);
+  for (let i = 0; i < stages.list[0].target; i++) people.push(newPerson(true));
+}
+
+function activateRain() {
+  if (!rainReady()) return;
+  release();
+  rainAt = lastRainUse = clock;
+  for (const p of people) {
+    p.umbrella = false;
+    wetPerson(p);
+    registerSoak(p, true);
+  }
+  scoreUnits += people.length * ultimate.points * score.scale;
+  if (boss && boss.hp > 0) damageBoss(ultimate.bossDamage);
+  for (let i = 0; i < ultimate.streaks; i++) rainStreaks.push({
+    x: sample([0, W]), y: sample([-H, H]), speed: sample(ultimate.fallSpeed),
+    size: sample(ultimate.width), length: sample(ultimate.length)
+  });
+  playWaterNoise(audio.rainSweep);
+  duckMusic(musicConfig.rainDuck);
+}
+
+function rainWait() {
+  return Math.max(0, lastRainUse + ultimate.cooldown - clock, lastCannonUse + cannon.rainLock - clock);
+}
+
+function cannonWait() {
+  return Math.max(0, lastCannonUse + cannon.cooldown - clock, lastRainUse + cannon.afterRain - clock,
+    lastCannonCancel + cannon.cancelLock - clock);
+}
+
+function rainReady() {
+  return gameState === "playing" && bladder >= ultimate.charge && rainWait() === 0 &&
+    !cannonCharge && rainAt === -Infinity;
+}
+
+function cannonReady() {
+  return gameState === "playing" && combo >= cannon.combo && cannonWait() === 0 && rainAt === -Infinity;
+}
+
+function canSpray() {
+  return !cannonCharge && clock - lastCannonUse >= cannon.fireLock;
+}
+
+function beginCannonCharge() {
+  if (cannonCharge || !cannonReady()) return;
+  syncAim();
+  cannonCharge = {
+    at: clock, x: aim.x, y: aim.y,
+    mouseX: mousePosition?.x ?? W / 2,
+    mouseY: (mousePosition?.y ?? (plaza.top + H) / 2) - damageDrop()
+  };
+  emitAcc = 0;
+  syncSpraySound();
+}
+
+function cancelCannonCharge() {
+  if (!cannonCharge) return;
+  cannonStow = { at: clock, progress: clamp((clock - cannonCharge.at) / cannon.chargeTime, 0, 1) };
+  lastCannonCancel = clock;
+  cannonCharge = null;
+  syncSpraySound();
+}
+
+function beamHits(beam, x, y, halfWidth = 0, halfHeight = 0) {
+  const dx = x - beam.x;
+  const dy = y - beam.y;
+  const along = dx * beam.ux + dy * beam.uy;
+  const span = Math.abs(beam.ux) * halfWidth + Math.abs(beam.uy) * halfHeight;
+  const across = dx * beam.uy - dy * beam.ux;
+  const padding = Math.abs(beam.uy) * halfWidth + Math.abs(beam.ux) * halfHeight;
+  return along >= -span && along <= beam.length + span && Math.abs(across) <= cannon.width / 2 + padding;
+}
+
+function releaseCannon() {
+  if (!cannonCharge) return;
+  const full = clock - cannonCharge.at >= cannon.chargeTime;
+  cannonCharge = null;
+  if (!full || !cannonReady()) { syncSpraySound(); return; }
+  const x = W / 2;
+  const y = H - cannon.nozzleInset;
+  const dx = clamp(aim.x, 0, W) - x;
+  const dy = clamp(aim.y, 0, y - 1) - y;
+  const side = dx === 0 ? Infinity : ((dx > 0 ? W : 0) - x) / dx;
+  const scale = Math.min(side, -y / dy);
+  const distance = Math.hypot(dx, dy);
+  cannonBeam = { x, y, ux: dx / distance, uy: dy / distance, length: distance * scale, at: clock };
+  lastCannonUse = clock;
+  cannonFlashFrames = cannon.flashFrames;
+  for (const p of people) {
+    if (!beamHits(cannonBeam, p.x, p.y)) continue;
+    p.umbrella = false;
+    wetPerson(p);
+    registerSoak(p, true);
+  }
+  for (const slot of supplySlots) {
+    if (slot.type && beamHits(cannonBeam, slot.x, slot.y - supply.height / 2, supply.width / 2, supply.height / 2)) {
+      breakSupply(slot);
+    }
+  }
+  if (boss && boss.hp > 0) {
+    const [left, top, width, height] = truck.body;
+    if (beamHits(cannonBeam, bossX() + left + width / 2, boss.y + top + height / 2, width / 2, height / 2)) {
+      damageBoss(cannon.bossDamage);
+    }
+  }
+  combo = 0;
+  lastHit = -Infinity;
+  playWaterNoise(audio.cannonBoom);
+  duckMusic(musicConfig.cannonDuck);
+  syncSpraySound();
+}
+
+function beginFall() {
+  if (damageSource === "truck") bossFalls++;
+  cannonCharge = cannonBeam = null;
+  cannonFlashFrames = 0;
+  release();
+  gameState = "falling";
+  fallingTime = 0;
+  chooseCameo();
+  shots.length = 0;
+  splashes.length = 0;
+  wetParticles.length = 0;
+  if (rainAt !== -Infinity) endRain();
+  canvas.style.cursor = "default";
+  startFallMusic();
+}
+
+function readHighScore() {
+  try {
+    const saved = Number(window.localStorage.getItem(result.storageKey));
+    return Number.isFinite(saved) && saved >= 0 ? saved : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function presentResult(state) {
+  release();
+  gameState = state;
+  resultTime = 0;
+  const points = scoreUnits / score.scale;
+  highScore = Math.max(highScore, readHighScore());
+  newRecord = points > highScore;
+  if (newRecord) {
+    highScore = points;
+    try { window.localStorage.setItem(result.storageKey, String(highScore)); } catch {}
+  }
+  canvas.style.cursor = "default";
+}
+
+function finishGame() {
+  presentResult("gameover");
+  fallingTime = fall.duration;
+  finishMusic();
+  playEndingNotes();
+}
+
+function chooseCameo() {
+  if (!cameoDeck.length) cameoDeck.push(...cameo.list);
+  const choice = pick(cameoDeck.length === cameo.list.length && previousCameo
+    ? cameoDeck.filter((event) => event !== previousCameo) : cameoDeck);
+  cameoDeck.splice(cameoDeck.indexOf(choice), 1);
+  previousCameo = choice;
+  const duration = fall.duration - fall.window;
+  fallCameo = { scene: choice, at: duration * (fall.floors - choice.floor) / (fall.floors - 1) };
+}
+
+function replayFailedFall() {
+  chooseCameo();
+  fallingTime = 0;
+  gameState = "replay";
+}
+
+function qteOpen() {
+  return fallingTime >= fall.duration - fall.window && fallingTime < fall.duration;
+}
+
+function floorAtTime() {
+  return Math.max(1, Math.ceil(lerp(fall.floors, 1, clamp(fallingTime / (fall.duration - fall.window), 0, 1))));
+}
+
+function beginRevival() {
+  gameState = "reviving";
+  revival = {
+    phase: "splash", elapsed: 0, boostLeft: 0, nextSplash: 0,
+    impact: makeSplash(W / 2, revive.groundY, 0), splashes: [], touchedDown: false, voices: null
+  };
+  playWaterNoise(audio.rescueSplash);
+  restartMusic(musicConfig.restartGap);
+}
+
+function completeRevival() {
+  const previousShoutInterval = shoutInterval();
+  difficulty++;
+  rescueCount++;
+  balance = balanceRules.max;
+  bladder = fall.recovery;
+  scoreUnits += fall.points * score.scale;
+  rescueAt = clock;
+  retimeOfficerShouts(previousShoutInterval);
+  lastHit = lastDamageAt = -Infinity;
+  damageSource = null;
+  combo = 0;
+  revival = null;
+  gameState = "playing";
+  setWeaponMode(0, false);
+  queueBarrage("revive");
+}
+
+function risePose(progress) {
+  const sway = revive.sway * (1 - progress) * Math.sin(progress * revive.riseTime * revive.swayHz * 2 * Math.PI);
+  const approach = smooth(clamp((progress - revive.roofApproach) / (1 - revive.roofApproach), 0, 1));
+  const roofOffset = lerp(-plaza.top, revive.roofOffset, approach);
+  const clearedFeet = revive.roofOffset + roof.railTop - revive.railClearance;
+  const feet = lerp(lerp(...revive.figureY, progress), clearedFeet, approach);
+  return { x: W / 2 + sway, feet, approach, roofOffset, ground: revive.groundY + revive.groundDrop * progress };
+}
+
+function updateRevival(dt) {
+  const r = revival;
+  if (r.phase === "splash") {
+    r.elapsed += dt;
+    if (r.elapsed < revive.splashTime) return;
+    r.elapsed -= revive.splashTime;
+    r.phase = "rise";
+    r.voices = startRiseSound();
+    return;
+  }
+  if (r.phase === "rise") {
+    const boostedTime = Math.min(dt, r.boostLeft);
+    r.boostLeft -= boostedTime;
+    r.elapsed += dt + boostedTime * revive.boostRatio;
+    if (r.elapsed >= revive.riseTime) {
+      stopRiseSound(r.voices);
+      r.voices = null;
+      r.elapsed = (r.elapsed - revive.riseTime) / (1 + (boostedTime > 0 ? revive.boostRatio : 0));
+      r.phase = "land";
+      return;
+    }
+    const progress = r.elapsed / revive.riseTime;
+    if (r.voices) {
+      const [low, high] = audio.rescuePitch;
+      r.voices.pitch.frequency.setTargetAtTime(lerp(low, high, progress), sound.ac.currentTime, audio.envelope);
+    }
+    while (r.nextSplash <= r.elapsed) {
+      const { x, ground } = risePose(r.nextSplash / revive.riseTime);
+      r.splashes.push(makeSplash(x, Math.min(ground, H - revive.splashInset), r.nextSplash));
+      r.nextSplash += revive.splashInterval;
+    }
+    while (r.splashes.length && r.elapsed - r.splashes[0].at >= water.splashTime) r.splashes.shift();
+    return;
+  }
+  r.elapsed += dt;
+  if (!r.touchedDown && r.elapsed >= revive.landTime * revive.landContact) {
+    r.touchedDown = true;
+    playTone(audio.rescueThud, "triangle");
+  }
+  if (r.elapsed >= revive.landTime) completeRevival();
+}
+
+function update(dt) {
+  if (paused) return;
+  if (gameState === "settlement" || gameState === "gameover") {
+    resultTime += dt;
+    return;
+  }
+  if (gameState === "falling" || gameState === "replay") {
+    fallingTime += dt;
+    if (fallingTime >= fall.duration) {
+      if (gameState === "replay") gameState = "gameover";
+      else finishGame();
+    }
+    return;
+  }
+  if (gameState === "reviving") {
+    updateRevival(dt);
+    return;
+  }
+  if (gameState !== "playing") return;
+  clock += dt;
+  const checkpointAt = result.chapters * stages.duration;
+  if (!checkpointSeen && clock >= checkpointAt) {
+    checkpointSeen = true;
+    clock = checkpointAt;
+    cannonCharge = null;
+    presentResult("settlement");
+    sound?.ac.suspend().catch(() => {});
+    return;
+  }
+  const newStage = Math.min(stages.list.length - 1, Math.floor(clock / stages.duration));
+  if (newStage !== stageIndex) enterStage(newStage);
+  updateWave();
+  if (clock - lastHit > score.comboWindow) combo = 0;
+  if (cannonCharge && combo < cannon.combo) cannonCharge = null;
+  if (cannonBeam && clock - cannonBeam.at >= cannon.traceTime) cannonBeam = null;
+  const recoveryTime = clamp(clock - lastDamageAt - balanceRules.regenDelay, 0, dt);
+  balance = Math.min(balanceRules.max, balance + recoveryTime * balanceRules.regenPerSecond);
+  updateEnemies(dt);
+  if (gameState !== "playing") return;
+  syncAim();
+  updateScatterPreview();
+  movePeople(dt);
+  if (rainAt !== -Infinity) {
+    if (clock - rainAt >= ultimate.duration) endRain();
+  } else if (firing && canSpray()) {
+    const drain = water.modes[weaponMode].drain;
+    const sprayTime = Math.min(dt, bladder / drain);
+    emitAcc += sprayTime;
+    while (emitAcc >= water.emitInterval) {
+      emitAcc -= water.emitInterval;
+      // 同一帧补发多簇时，保留它们各自的出生时刻。
+      emitCluster(clock - dt + sprayTime - emitAcc);
+    }
+    bladder = Math.max(0, bladder - dt * drain);
+  } else {
+    bladder = Math.min(ultimate.charge, bladder + dt * water.refill);
+  }
+  for (let i = shots.length - 1; i >= 0; i--) {
+    const shot = shots[i];
+    if (clock - shot.at < shot.duration) continue;
+    impact(shot);
+    shots.splice(i, 1);
+  }
+  while (splashes.length && clock - splashes[0].at >= water.splashTime) splashes.shift();
+  while (puddles.length && clock - puddles[0].at >= water.puddleHold + water.puddleFade) puddles.shift();
+  while (wetParticles.length && clock - wetParticles[0].at >= fx.wetLife) wetParticles.shift();
+  while (hitLabels.length && clock - hitLabels[0].at >= feedback.life) hitLabels.shift();
+  if (cannonStow && clock - cannonStow.at >= cannon.stowTime) cannonStow = null;
+  if (explosion && clock - explosion.at >= truck.blastTime) explosion = null;
+  updateSupplies();
+  updateAudience(dt);
+  updateBarrage(dt);
+  syncSpraySound();
+}
+
+// 手势后只创建一次音频上下文，重开时清除尾音。
+function initSound() {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  if (!sound) {
+    const ac = new Audio();
+    const noise = ac.createBuffer(1, ac.sampleRate * audio.noiseSeconds, ac.sampleRate);
+    const samples = noise.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = sample([-1, 1]);
+    const source = ac.createBufferSource();
+    const band = ac.createBiquadFilter();
+    const gain = ac.createGain();
+    const master = ac.createDynamicsCompressor();
+    for (const [name, value] of Object.entries(musicConfig.limiter)) master[name].value = value;
+    master.connect(ac.destination);
+    const effectsVolume = ac.createGain();
+    const effectsBed = ac.createGain();
+    effectsVolume.gain.value = musicConfig.effectsVolume;
+    effectsBed.connect(effectsVolume).connect(master);
+    source.buffer = noise;
+    source.loop = true;
+    band.type = "bandpass";
+    band.frequency.value = audio.sprayHz;
+    gain.gain.value = 0;
+    source.connect(band).connect(gain).connect(effectsBed);
+    source.start();
+    sound = { ac, noise, gain, effectsBed, effectsVolume, spraying: false, active: new Set(), hitMixer: { ac, active: new Map() } };
+    sound.music = createMusic(ac, noise, master);
+    // 定时器只唤醒提前排程，绝不以回调时间作为节拍。
+    setInterval(pumpMusic, musicConfig.pollMs);
+  }
+  if (sound.ac.state === "suspended") sound.ac.resume().catch(() => {});
+}
+
+function syncSpraySound() {
+  if (!sound) return;
+  const spraying = firing && !paused && canSpray() && bladder > 0 && rainAt === -Infinity && gameState === "playing";
+  if (spraying === sound.spraying) return;
+  sound.spraying = spraying;
+  const now = sound.ac.currentTime;
+  sound.gain.gain.setTargetAtTime(spraying ? audio.sprayGain : 0, now, audio.envelope);
+}
+
+function playVoice(source, when, seconds, volume, output = source, sustain = false) {
+  const gain = sound.ac.createGain();
+  gain.gain.setValueAtTime(volume, when);
+  if (sustain) gain.gain.setValueAtTime(volume, when + Math.max(0, seconds - audio.envelope));
+  gain.gain.exponentialRampToValueAtTime(audio.floorGain, when + seconds);
+  output.connect(gain).connect(sound.effectsBed);
+  sound.active.add(source);
+  source.onended = () => {
+    sound.active.delete(source);
+    source.disconnect();
+    if (output !== source) output.disconnect();
+    gain.disconnect();
+  };
+  source.start(when);
+  source.stop(when + seconds);
+}
+
+function playTone([hz, seconds, volume], type = "sine", delay = 0) {
+  if (!sound || sound.ac.state !== "running") return;
+  const osc = sound.ac.createOscillator();
+  osc.type = type;
+  osc.frequency.value = hz;
+  playVoice(osc, sound.ac.currentTime + delay, seconds, volume);
+}
+
+function playGulp() {
+  if (!sound || sound.ac.state !== "running") return;
+  const [start, end, seconds, volume] = audio.gulp;
+  const now = sound.ac.currentTime;
+  const source = sound.ac.createOscillator();
+  source.type = "sine";
+  source.frequency.setValueAtTime(start, now);
+  source.frequency.exponentialRampToValueAtTime(end, now + seconds);
+  playVoice(source, now, seconds, volume);
+}
+
+function playImpactTone(kind, semitones, delay) {
+  if (!sound || sound.ac.state !== "running" || sound.hitMixer.active.size >= feedback.polyphony) return;
+  const part = feedback[kind];
+  const ratio = 2 ** (semitones / musicConfig.octave);
+  const now = sound.ac.currentTime + delay;
+  if (part.wave) {
+    const tone = sound.ac.createOscillator();
+    tone.type = part.wave;
+    tone.frequency.setValueAtTime(part.hz * ratio, now);
+    if (part.end) tone.frequency.exponentialRampToValueAtTime(part.end * ratio, now + part.time);
+    scheduleMusicVoice(sound.hitMixer, tone, sound.effectsBed, now, part.time, part.gain);
+  }
+  if (!part.wave || part.noise) {
+    const source = sound.ac.createBufferSource();
+    const filter = sound.ac.createBiquadFilter();
+    source.buffer = sound.noise;
+    filter.type = "lowpass";
+    filter.frequency.value = (part.wave ? feedback.civilian.hz : part.hz) * ratio;
+    filter.Q.value = part.q ?? 0;
+    scheduleMusicVoice(sound.hitMixer, source, sound.effectsBed, now, part.time, part.noise ?? part.gain, filter);
+  }
+}
+
+function playMelody(notes) {
+  notes.forEach((hz, i) => playTone([hz, audio.melodyLength, audio.melodyGain], "sine", i * audio.melodyStep));
+}
+
+function playWaterNoise([start, end, seconds, volume]) {
+  if (!sound || sound.ac.state !== "running") return;
+  const now = sound.ac.currentTime;
+  const source = sound.ac.createBufferSource();
+  const band = sound.ac.createBiquadFilter();
+  source.buffer = sound.noise;
+  band.type = "lowpass";
+  band.frequency.setValueAtTime(start, now);
+  band.frequency.exponentialRampToValueAtTime(end, now + seconds);
+  source.connect(band);
+  playVoice(source, now, seconds, volume, band);
+}
+
+function startRiseSound() {
+  if (!sound || sound.ac.state !== "running") return null;
+  const { ac, noise } = sound;
+  const now = ac.currentTime;
+  const jet = ac.createBufferSource();
+  const filter = ac.createBiquadFilter();
+  jet.buffer = noise;
+  jet.loop = true;
+  filter.type = "bandpass";
+  filter.frequency.value = audio.rescueJetHz;
+  jet.connect(filter);
+  playVoice(jet, now, revive.riseTime, audio.rescueJetGain, filter, true);
+  const pitch = ac.createOscillator();
+  pitch.frequency.value = audio.rescuePitch[0];
+  playVoice(pitch, now, revive.riseTime, audio.rescuePitchGain, pitch, true);
+  return { jet, pitch };
+}
+
+function stopRiseSound(voices) {
+  if (!voices) return;
+  for (const source of [voices.jet, voices.pitch]) {
+    if (sound.active.has(source)) source.stop(sound.ac.currentTime);
+  }
+}
+
+function resetAudio() {
+  if (!sound) return;
+  for (const source of sound.active) source.stop(sound.ac.currentTime);
+  sound.active.clear();
+  stopMusicVoices(sound.hitMixer, -Infinity, sound.ac.currentTime);
+  holdAudioParam(sound.effectsBed.gain, sound.ac.currentTime);
+  sound.effectsBed.gain.setValueAtTime(1, sound.ac.currentTime);
+}
+
+function holdAudioParam(param, now) {
+  if (typeof param.cancelAndHoldAtTime === "function") {
+    param.cancelAndHoldAtTime(now);
+  } else {
+    const held = param.value;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(held, now);
+  }
+}
+
+function rampAudio(param, value, now, seconds) {
+  holdAudioParam(param, now);
+  param.linearRampToValueAtTime(value, now + seconds);
+}
+
+function createMusic(ac, noise, destination) {
+  const volume = ac.createGain();
+  const transport = ac.createGain();
+  const duck = ac.createGain();
+  const waveGain = ac.createGain();
+  const layers = Array.from({ length: 4 }, () => ac.createGain());
+  const targets = [1, 0, 0, 0];
+  volume.gain.value = musicEnabled ? musicConfig.volume : 0;
+  transport.gain.value = 0;
+  waveGain.connect(duck).connect(transport).connect(volume).connect(destination);
+  layers.forEach((gain, i) => {
+    gain.gain.value = targets[i];
+    gain.connect(waveGain);
+  });
+  const stepSeconds = musicConfig.secondsPerMinute / (musicConfig.bpm * musicConfig.stepsPerBeat);
+  const barSteps = musicConfig.stepsPerBeat * musicConfig.beatsPerBar;
+  return { ac, noise, volume, transport, duck, waveGain, layers, targets, stepSeconds, barSteps,
+    peak: true, active: new Map(), fillBars: new Set(), epoch: 0, nextStep: 0, running: false, drone: null };
+}
+
+function stopMusicVoices(music, since, stopAt) {
+  for (const [source, when] of music.active) {
+    if (when >= since) source.stop(stopAt);
+  }
+}
+
+function restartMusic(gap = 0) {
+  const music = sound?.music;
+  if (!music) return;
+  const now = music.ac.currentTime;
+  stopFallDrone(music, now);
+  rampAudio(music.transport.gain, 0, now, musicConfig.attack);
+  stopMusicVoices(music, -Infinity, now + musicConfig.attack);
+  music.epoch = now + Math.max(gap, musicConfig.startLead);
+  music.nextStep = 0;
+  music.fillBars.clear();
+  music.running = true;
+  holdAudioParam(music.duck.gain, now);
+  music.duck.gain.setValueAtTime(1, now + musicConfig.attack);
+  music.transport.gain.setValueAtTime(0, music.epoch);
+  music.transport.gain.linearRampToValueAtTime(1, music.epoch + musicConfig.attack);
+  pumpMusic();
+}
+
+function syncMusicLayers(music, now) {
+  const peak = isWavePeak();
+  const battle = gameState === "playing";
+  const targets = [1, Number(peak), Number(battle), Number(battle && (boss?.hp > 0 || cannonReady()))];
+  for (let i = 0; i < targets.length; i++) {
+    if (music.targets[i] === targets[i]) continue;
+    music.targets[i] = targets[i];
+    rampAudio(music.layers[i].gain, targets[i], now, musicConfig.mixFade);
+  }
+  if (music.peak !== peak) {
+    music.peak = peak;
+    rampAudio(music.waveGain.gain, peak ? 1 : musicConfig.restGain, now, musicConfig.mixFade);
+  }
+}
+
+function pumpMusic() {
+  const music = sound?.music;
+  if (paused || !music?.running || music.ac.state !== "running") return;
+  const now = music.ac.currentTime;
+  syncMusicLayers(music, now);
+  scheduleMusicAhead(music, now);
+}
+
+function scheduleMusicAhead(music, now) {
+  // 卡顿或标签页暂停后跳到同一时钟网格上的下一格，避免追播旧音符。
+  const firstLive = Math.ceil((now + musicConfig.minLead - music.epoch) / music.stepSeconds);
+  music.nextStep = Math.max(music.nextStep, firstLive);
+  const horizon = now + musicConfig.lookAhead;
+  while (music.epoch + music.nextStep * music.stepSeconds < horizon) {
+    const index = music.nextStep++;
+    scheduleMusicStep(music, index, music.epoch + index * music.stepSeconds);
+  }
+}
+
+function requestChapterMusic() {
+  const music = sound?.music;
+  if (!music?.running) return;
+  const now = music.ac.currentTime;
+  const elapsed = Math.max(0, now - music.epoch);
+  const bar = Math.floor(elapsed / (music.stepSeconds * music.barSteps)) + 1;
+  if (music.fillBars.has(bar)) return;
+  music.fillBars.add(bar);
+  const first = bar * music.barSteps;
+  if (music.nextStep <= first) return;
+  // 下一小节首拍可能已排进音频队列。撤回尚未发声的音符以准时插入过门。
+  stopMusicVoices(music, music.epoch + first * music.stepSeconds, now);
+  music.nextStep = first;
+  pumpMusic();
+}
+
+function hzFromMidi(midi) {
+  return musicConfig.a4 * 2 ** ((midi - musicConfig.a4Midi) / musicConfig.octave);
+}
+
+function scheduleMusicStep(music, index, when) {
+  const step = index % music.barSteps;
+  const bar = Math.floor(index / music.barSteps);
+  const beat = musicConfig.stepsPerBeat;
+  const eighth = beat / 2;
+  let start = 0;
+  for (const fillBar of music.fillBars) {
+    if (fillBar < bar) start = Math.max(start, fillBar + 1);
+  }
+  const fill = music.fillBars.has(bar);
+  const phraseBar = (bar - start) % musicConfig.barsPerLoop;
+  const chord = (fill ? (phraseBar + musicConfig.roots.length - 1) : phraseBar) % musicConfig.roots.length;
+  const { bass, lead, arp, kick, snare, hat } = musicConfig;
+  if (step % eighth === 0) {
+    musicNote(music, 0, when, hzFromMidi(musicConfig.roots[chord]), bass.gate * music.stepSeconds, bass);
+  }
+  if (step % beat === eighth) musicNoise(music, 0, when, hat);
+  if (step === 0 || (!fill && step === 2 * beat)) {
+    musicNote(music, 2, when, kick.pitch[0], kick.duration, kick, kick.pitch[1]);
+  }
+  if (fill) {
+    if (musicConfig.fill.includes(step)) {
+      const gain = step < 2 * beat ? snare.gain * musicConfig.fillSoft : snare.gain;
+      musicNoise(music, 2, when, snare, gain);
+    }
+    return;
+  }
+  if (step === beat || step === 3 * beat) musicNoise(music, 2, when, snare);
+  for (const [position, midi, gate] of musicConfig.melody[phraseBar]) {
+    if (step === position) musicNote(music, 1, when, hzFromMidi(midi), gate * music.stepSeconds, lead);
+  }
+  const chordNotes = musicConfig.chords[chord];
+  musicNote(music, 3, when, hzFromMidi(chordNotes[step % chordNotes.length]), arp.gate * music.stepSeconds, arp);
+}
+
+function scheduleMusicVoice(music, source, bus, when, duration, volume, filter = null, decay = null) {
+  const gain = music.ac.createGain();
+  const end = when + duration;
+  const attackEnd = when + musicConfig.attack;
+  const releaseStart = end - musicConfig.release;
+  gain.gain.setValueAtTime(0, when);
+  gain.gain.linearRampToValueAtTime(volume, attackEnd);
+  if (decay === null) gain.gain.setValueAtTime(volume, releaseStart);
+  else gain.gain.exponentialRampToValueAtTime(volume * decay, releaseStart);
+  gain.gain.linearRampToValueAtTime(0, end);
+  if (filter) source.connect(filter).connect(gain);
+  else source.connect(gain);
+  gain.connect(bus);
+  music.active.set(source, when);
+  source.onended = () => {
+    music.active.delete(source);
+    source.disconnect();
+    filter?.disconnect();
+    gain.disconnect();
+  };
+  source.start(when);
+  source.stop(end);
+}
+
+function musicNote(music, layer, when, hz, duration, part, sweepEnd = null) {
+  const source = music.ac.createOscillator();
+  source.type = part.wave;
+  const lead = part === musicConfig.lead;
+  source.frequency.setValueAtTime(lead ? hz / 2 ** (1 / musicConfig.octave) : hz, when);
+  if (lead) source.frequency.exponentialRampToValueAtTime(hz, when + musicConfig.glide);
+  if (sweepEnd !== null) source.frequency.exponentialRampToValueAtTime(sweepEnd, when + duration);
+  scheduleMusicVoice(music, source, music.layers[layer], when, duration, part.gain, null, part.decay ?? null);
+}
+
+function musicNoise(music, layer, when, part, volume = part.gain) {
+  const source = music.ac.createBufferSource();
+  const filter = music.ac.createBiquadFilter();
+  source.buffer = music.noise;
+  filter.type = "highpass";
+  filter.frequency.value = part.cutoff;
+  // 噪声本体结束后留出完整的 30ms 包络尾音。
+  scheduleMusicVoice(music, source, music.layers[layer], when, part.duration + musicConfig.release, volume, filter);
+}
+
+function playEndingNotes() {
+  if (!sound || sound.ac.state !== "running") return;
+  const now = sound.ac.currentTime;
+  audio.over.forEach((hz, i) => {
+    const source = sound.ac.createOscillator();
+    source.type = "sine";
+    source.frequency.value = hz;
+    scheduleMusicVoice(sound.music, source, sound.effectsVolume, now + i * audio.melodyStep,
+      audio.melodyLength, audio.melodyGain);
+  });
+}
+
+function duckMusic([level, duration]) {
+  const music = sound?.music;
+  if (!music?.running || music.drone) return;
+  const now = music.ac.currentTime;
+  const gain = music.duck.gain;
+  rampAudio(gain, level, now, musicConfig.duckAttack);
+  gain.setValueAtTime(level, now + duration);
+  gain.linearRampToValueAtTime(1, now + duration + musicConfig.duckRelease);
+}
+
+function startFallMusic() {
+  const music = sound?.music;
+  if (!music?.running || music.drone) return;
+  const { ac } = music;
+  const now = ac.currentTime;
+  rampAudio(music.duck.gain, musicConfig.fallGain, now, musicConfig.duckAttack);
+  const source = ac.createOscillator();
+  const gain = ac.createGain();
+  source.type = "triangle";
+  source.frequency.value = musicConfig.droneHz;
+  gain.gain.setValueAtTime(0, now);
+  gain.gain.linearRampToValueAtTime(musicConfig.droneGain, now + musicConfig.attack);
+  source.connect(gain).connect(music.transport);
+  source.start(now);
+  music.drone = { source, gain };
+}
+
+function stopFallDrone(music, now) {
+  if (!music.drone) return;
+  const { source, gain } = music.drone;
+  music.drone = null;
+  rampAudio(gain.gain, 0, now, musicConfig.release);
+  source.onended = () => { source.disconnect(); gain.disconnect(); };
+  source.stop(now + musicConfig.release);
+}
+
+function finishMusic() {
+  if (!sound) return;
+  const music = sound.music;
+  const now = music.ac.currentTime;
+  music.running = false;
+  stopFallDrone(music, now);
+  rampAudio(music.transport.gain, 0, now, musicConfig.endFade);
+  rampAudio(sound.effectsBed.gain, 0, now, musicConfig.endFade);
+  stopMusicVoices(music, -Infinity, now + musicConfig.endFade);
+}
+
+function toggleMusic() {
+  musicEnabled = !musicEnabled;
+  const music = sound?.music;
+  if (music) rampAudio(music.volume.gain, musicEnabled ? musicConfig.volume : 0,
+    music.ac.currentTime, musicConfig.mixFade);
+}
+
+function drawPerson(p) {
+  const elapsed = clock - (p.splashAt ?? p.wetAt);
+  const jump = elapsed < crowd.jumpTime ? Math.sin(elapsed / crowd.jumpTime * Math.PI) * crowd.jumpHeight : 0;
+  const x = Math.round(p.x - p.size / 2);
+  const y = Math.round(p.y - p.size - jump);
+  const step = Math.sin(p.age * p.speed * crowd.stepRate + p.phase) >= 0;
+  const wet = p.wetAt !== -Infinity && p.silentUntil === undefined;
+  const s = crowd.sprite;
+  const [shadowX, shadowY, shadowExtra, shadowHeight] = s.shadow;
+  rect(ctx, x + shadowX, p.y + shadowY, p.size + shadowExtra, shadowHeight, color.shadow);
+  rect(ctx, x, y + s.torsoTop, p.size, p.size - s.torsoTrim, color.ink);
+  rect(ctx, x + s.shirtInset, y + s.torsoTop, p.size - 2 * s.shirtInset,
+    p.size - s.torsoTrim - s.shirtInset, wet ? color.soaked : p.shirt);
+  rect(ctx, x + (p.size - s.headSize) / 2, y, s.headSize, s.headSize, wet ? color.soaked : p.skin);
+  const [lifted, lowered] = s.footRise;
+  rect(ctx, x + s.footInset, y + p.size - (step ? lifted : lowered), s.footSize, s.footSize, color.ink);
+  rect(ctx, x + p.size - s.footInset - s.footSize, y + p.size - (step ? lowered : lifted),
+    s.footSize, s.footSize, color.ink);
+  if (p.umbrella) {
+    const umbrellaY = y - fx.umbrellaLift;
+    ctx.beginPath();
+    ctx.arc(Math.round(p.x), umbrellaY, fx.umbrellaRadius, Math.PI, 2 * Math.PI);
+    ctx.closePath();
+    ctx.fillStyle = color.umbrella;
+    ctx.fill();
+    rect(ctx, p.x - fx.umbrellaRadius, umbrellaY, 2 * fx.umbrellaRadius, fx.umbrellaRim, color.ink);
+  }
+}
+
+function wetBubble(p) {
+  if (clock - p.blockedAt < crowd.bubbleTime) {
+    statusLabel("挡！", p.x, p.y, color.goldLight);
+    return;
+  }
+  const elapsed = clock - p.wetAt;
+  if (elapsed >= crowd.bubbleTime) return;
+  const b = crowd.bubble;
+  const x = p.x + b.left;
+  const y = p.y - p.size - b.top - elapsed * b.rise;
+  const [textX, textY, size] = b.text;
+  detail(ctx, x, y, b.box, color.ink);
+  detail(ctx, x, y, b.tail, color.ink);
+  label("湿!", x + textX, y + textY, size, color.waterShine, { align: "center" });
+}
+
+function statusLabel(value, x, y, fill) {
+  const [left, top, size] = overlay.statusText;
+  const [padX, padY] = overlay.statusPad;
+  const width = value.length * size + 2 * padX;
+  rect(ctx, x + left - width / 2, y + top - size / 2 - padY, width, size + 2 * padY, color.ink);
+  label(value, x + left, y + top, size, fill, { align: "center" });
+}
+
+function officerPart(x, y, width, height, [left, top, w, h], fill) {
+  rect(ctx, x + left * width, y + top * height, Math.round(width * w), Math.round(height * h), fill);
+}
+
+function drawOfficer(p) {
+  const silent = clock < p.silentUntil || !isWavePeak();
+  const halo = police.halo;
+  const pulse = (1 + Math.sin(2 * Math.PI * (clock / halo.period + p.x / W))) / 2;
+  ctx.save();
+  ctx.globalAlpha = silent ? halo.silentOpacity : lerp(...halo.opacity, pulse);
+  ctx.strokeStyle = silent ? color.policeGray : color.policeRed;
+  ctx.lineWidth = halo.width;
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y, ...halo.radii, 0, 0, 2 * Math.PI);
+  ctx.stroke();
+  ctx.restore();
+
+  const elapsed = clock - p.wetAt;
+  const jump = elapsed < crowd.jumpTime ? Math.sin(elapsed / crowd.jumpTime * Math.PI) * crowd.jumpHeight : 0;
+  const feet = p.y - jump;
+  const width = p.size * police.shoulderScale;
+  const height = p.size * police.heightScale;
+  const s = police.sprite;
+  for (const boot of s.boots) officerPart(p.x, feet, width, height, boot, color.ink);
+  officerPart(p.x, feet, width, height, s.coat, color.policeUniform);
+  officerPart(p.x, feet, width, height, s.shoulders, color.policeUniform);
+  officerPart(p.x, feet, width, height, s.epaulette, color.policeRed);
+  officerPart(p.x, feet, width, height, s.face, p.skin);
+  ctx.beginPath();
+  ctx.moveTo(Math.round(p.x + s.hat[0][0] * width), Math.round(feet + s.hat[0][1] * height));
+  for (let i = 1; i < s.hat.length; i++) {
+    ctx.lineTo(Math.round(p.x + s.hat[i][0] * width), Math.round(feet + s.hat[i][1] * height));
+  }
+  ctx.closePath();
+  ctx.fillStyle = color.policeUniform;
+  ctx.fill();
+  officerPart(p.x, feet, width, height, s.brim, color.policeRed);
+  officerPart(p.x, feet, width, height, s.handle, color.ink);
+  officerPart(p.x, feet, width, height, s.megaphone, color.ink);
+  for (const stripe of s.stripes) officerPart(p.x, feet, width, height, stripe, color.waterShine);
+}
+
+function drawOfficerStatus(p) {
+  if (clock < p.silentUntil) {
+    statusLabel("被浇闭嘴了", p.x, p.y, color.waterShine);
+    return;
+  }
+  if (!isWavePeak()) return;
+  const warning = police.warning;
+  const remaining = p.nextShout - clock;
+  const shouted = clock - p.shoutedAt < warning.confirm;
+  if (!shouted && (!isWavePeak(p.nextShout) || remaining > warning.lead)) return;
+  const progress = shouted ? 1 : clamp(1 - remaining / warning.lead, 0, 1);
+  const y = p.y - p.size * police.heightScale - warning.gap - warning.lift * progress;
+  const [width, height] = warning.bar;
+  bar([p.x - width / 2, y, width, height], progress, color.policeRed);
+  const glyphY = y - warning.glyphGap;
+  ctx.save();
+  if (!shouted && Math.floor((warning.lead - remaining) / warning.blink) % 2) ctx.globalAlpha = warning.dim;
+  rect(ctx, p.x - warning.font / 3, glyphY - warning.font / 2,
+    2 * warning.font / 3, warning.font, color.ink);
+  label("!", p.x, glyphY, warning.font, color.policeRed, { align: "center", mono: true });
+  ctx.restore();
+}
+
+function drawBoss() {
+  if (!boss || boss.hp === 0) return;
+  const x = bossX();
+  const flashing = clock - boss.flashAt < truck.flash;
+  for (const wheel of truck.wheels) detail(ctx, x, boss.y, wheel, color.ink);
+  detail(ctx, x, boss.y, truck.body, flashing ? color.white : color.red);
+  detail(ctx, x, boss.y, truck.cab, color.facadeGlass);
+  detail(ctx, x, boss.y, truck.ladder, color.light);
+  detail(ctx, x, boss.y, truck.beacon, bossWarning() ? color.gold : color.darkRed);
+}
+
+function drawBossJet() {
+  if (!boss) return;
+  const t = (clock - boss.jetAt) / truck.jetTime;
+  if (t >= 1) return;
+  for (let i = 0; i < truck.jetCount; i++) {
+    const head = Math.max(0, t - i / truck.jetCount * truck.jetTail);
+    const spread = Math.sin(i) * truck.jetSpread * head;
+    const x = lerp(boss.jetX, W / 2, head) + spread;
+    const y = lerp(boss.y, water.originY, head);
+    drawWaterParticle(x, y);
+  }
+}
+
+function drawSupplies() {
+  for (const slot of supplySlots) {
+    if (!slot.type) {
+      const age = (clock - slot.brokenAt) / supply.burstTime;
+      if (age >= 1) continue;
+      ctx.globalAlpha = 1 - age;
+      const radius = supply.burstSize * age;
+      for (let i = 0; i < supply.burstDots; i++) {
+        const angle = 2 * Math.PI * i / supply.burstDots;
+        const x = slot.x + Math.cos(angle) * radius;
+        const y = slot.y - supply.height / 2 + Math.sin(angle) * radius;
+        rect(ctx, x, y, supply.burstDotSize, supply.burstDotSize, i % 2 ? color.waterMain : color.light);
+      }
+      ctx.globalAlpha = 1;
+      continue;
+    }
+    const t = clock - slot.hitAt;
+    const offset = t < supply.rattleTime ? Math.sin(t * supply.rattleHz) * supply.rattle * (1 - t / supply.rattleTime) : 0;
+    const x = slot.x + offset;
+    const y = slot.y;
+    const left = x - supply.width / 2;
+    rect(ctx, left, y - supply.height, supply.width, supply.height, color.ink);
+    rect(ctx, left + ui.drawEdge / 2, y - supply.height + ui.drawEdge / 2,
+      supply.width - ui.drawEdge, supply.height - ui.drawEdge, slot.type.base);
+    for (const marks of slot.type.marks) detail(ctx, x, y, marks, slot.type.trim);
+    for (const marks of slot.type.dark) detail(ctx, x, y, marks, color.ink);
+    if (slot.hp === supply.hp) continue;
+    ctx.beginPath();
+    ctx.moveTo(x + supply.crack[0][0], y + supply.crack[0][1]);
+    for (let i = 1; i < supply.crack.length; i++) ctx.lineTo(x + supply.crack[i][0], y + supply.crack[i][1]);
+    ctx.strokeStyle = color.ink;
+    ctx.lineWidth = supply.crackWidth;
+    ctx.stroke();
+  }
+}
+
+function drawCans() {
+  for (const can of flyingCans) {
+    const t = (clock - can.at) / supply.canFlight;
+    if (t < 0) continue;
+    if (can.arrived) {
+      const age = (clock - can.at - supply.canFlight) / supply.captionTime;
+      ctx.globalAlpha = 1 - clamp(age, 0, 1);
+      const y = supply.handY - supply.captionOffset - supply.captionRise * age;
+      const text = "+" + supply.canValue;
+      const [dx, dy] = water.pointShadow;
+      label(text, can.targetX + dx, y + dy, supply.captionFont, color.ink, { mono: true, align: "center" });
+      label(text, can.targetX, y, supply.captionFont, color.waterShine, { mono: true, align: "center" });
+      ctx.globalAlpha = 1;
+      continue;
+    }
+    const x = lerp(can.x, can.targetX, t);
+    const y = lerp(can.y, supply.handY, t) - 4 * can.arc * t * (1 - t);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.sin(t * Math.PI) * can.spin);
+    detail(ctx, 0, 0, supply.canBody, color.waterShade);
+    detail(ctx, 0, 0, supply.canStripe, color.waterShine);
+    detail(ctx, 0, 0, supply.canLid, color.light);
+    ctx.restore();
+  }
+}
+
+function drawBarrage() {
+  if (!barrageVisible) return;
+  ctx.save();
+  ctx.font = barrageFont;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = barrage.lineWidth;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.strokeStyle = barrage.outline;
+  ctx.fillStyle = barrage.fill;
+  for (const slot of barrageSlots) {
+    if (!slot.text || slot.x > W || slot.x + slot.width < 0) continue;
+    // 文字的包围盒也避开跟随鼠标移动的准星圆环。
+    const dx = aim.x - clamp(aim.x, slot.x, slot.x + slot.width);
+    const dy = Math.max(0, Math.abs(aim.y - slot.y) - barrage.font / 2);
+    if (dx * dx + dy * dy < barrage.aimRadius * barrage.aimRadius) continue;
+    const x = Math.round(slot.x);
+    ctx.strokeText(slot.text, x, slot.y);
+    ctx.fillText(slot.text, x, slot.y);
+  }
+  ctx.restore();
+}
+
+function drawMutedBarrageIcon() {
+  if (barrageVisible) return;
+  const [x, y] = overlay.barrageMuted;
+  detail(ctx, x, y, overlay.mutedBox, color.panel);
+  const [left, top, w, h] = overlay.mutedBubble;
+  ctx.lineWidth = ui.drawEdge / 2;
+  ctx.strokeStyle = color.text;
+  ctx.strokeRect(x + left, y + top, w, h);
+  ctx.beginPath();
+  ctx.moveTo(x + overlay.mutedRule[0][0], y + overlay.mutedRule[0][1]);
+  ctx.lineTo(x + overlay.mutedRule[1][0], y + overlay.mutedRule[1][1]);
+  ctx.stroke();
+}
+
+function drawWaterParticle(x, y, width = water.dropletSize, height = width) {
+  const border = water.outline;
+  rect(ctx, x - border, y - border, width + 2 * border, height + 2 * border, color.waterOutline);
+  rect(ctx, x, y, width, height, color.waterMain);
+}
+
+function drawPuddles() {
+  const [width, height] = water.puddleSize;
+  ctx.fillStyle = color.waterMain;
+  for (const puddle of puddles) {
+    const elapsed = clock - puddle.at - water.puddleHold;
+    ctx.globalAlpha = water.puddleOpacity * (1 - clamp(elapsed / water.puddleFade, 0, 1));
+    ctx.beginPath();
+    ctx.ellipse(Math.round(puddle.x), Math.round(puddle.y), width / 2, height / 2, 0, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawWetParticles() {
+  for (const p of wetParticles) {
+    const t = clock - p.at;
+    const x = p.x + p.vx * t;
+    const y = p.y + p.vy * t + fx.gravity * t * t / 2;
+    drawWaterParticle(x, y);
+  }
+}
+
+function drawShot(shot) {
+  const t = clamp((clock - shot.at) / shot.duration, 0, 1);
+  if (shot.controlX !== undefined) {
+    const mode = water.modes[1];
+    const count = Math.round(mode.traceCount * lerp(1, mode.farParticleRatio, shot.falloff));
+    const size = Math.round(lerp(water.dropletSize, mode.farParticleSize, shot.falloff));
+    const half = Math.floor(size / 2);
+    // 渲染粒子只采样既有抛物线，不增加命中实体。
+    for (let i = count - 1; i >= 0; i--) {
+      const u = t - mode.traceLength * i / (count - 1);
+      if (u < 0) continue;
+      const x = lerp(lerp(shot.startX, shot.controlX, u), lerp(shot.controlX, shot.x, u), u);
+      const y = lerp(lerp(shot.startY, shot.controlY, u), lerp(shot.controlY, shot.y, u), u);
+      drawWaterParticle(x - half, y - half, size);
+    }
+    return;
+  }
+  const x = lerp(shot.startX, shot.x, t);
+  const y = lerp(shot.startY, shot.y, t) - 4 * water.arc * t * (1 - t);
+  const half = Math.floor(water.dropletSize / 2);
+  drawWaterParticle(x - half, y - half);
+}
+
+function ring(x, y, radius, stroke, lineWidth) {
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+}
+
+function drawSplash(splash, now = clock, scale = 1, lifetime = water.splashTime) {
+  const t = clamp((now - splash.at) / lifetime, 0, 1);
+  const expansion = 1 - (1 - t) ** water.splashEase;
+  const fade = 1 - t;
+  ctx.globalAlpha = fade * splash.ringOpacity;
+  const [outerWidth, innerWidth] = water.ringWidth;
+  const radius = splash.radius * scale;
+  const outerRadius = radius * lerp(...water.outerRing, expansion);
+  ring(splash.x, splash.y, outerRadius, color.waterShade, outerWidth + 2 * water.outline);
+  ring(splash.x, splash.y, outerRadius, color.waterMain, outerWidth);
+  ring(splash.x, splash.y, radius * lerp(...water.innerRing, expansion), color.waterShine, innerWidth);
+  ctx.globalAlpha = fade;
+  const size = splash.size * scale;
+  for (const drop of splash.drops) {
+    const distance = radius * drop.spread * expansion;
+    const x = splash.x + Math.cos(drop.angle) * distance;
+    const y = splash.y + Math.sin(drop.angle) * distance - Math.sin(t * Math.PI) * drop.lift * scale;
+    drawWaterParticle(x, y, size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawExplosion() {
+  if (!explosion) return;
+  const { x, y, at } = explosion;
+  const t = (clock - at) / truck.blastTime;
+  ctx.globalAlpha = 1 - t;
+  ring(x, y, truck.blastSize * t, color.gold, fx.umbrellaRim);
+  for (let i = 0; i < truck.blastDrops; i++) {
+    const a = i / truck.blastDrops * 2 * Math.PI;
+    const distance = truck.blastSize * t * (i % 2 ? 1 : truck.blastInnerRatio);
+    const size = water.dropletSize * (i % 2 ? 2 : 1);
+    rect(ctx, x + Math.cos(a) * distance, y + Math.sin(a) * distance, size, size,
+      i % 2 ? color.gold : color.white);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawAim() {
+  const x = Math.round(aim.x);
+  const y = Math.round(aim.y);
+  const since = clock - lastAimHitAt;
+  const stroke = since < feedback.aimWhite ? color.white : (bladder > 0 ? color.waterShine : color.warning);
+  const scale = lerp(feedback.aimScale, 1, smooth(clamp(since / feedback.aimReturn, 0, 1)));
+  const mode = water.modes[weaponMode];
+  const scatter = weaponMode === 1;
+  const falloff = scatter ? scatterFalloff(aim.y) : 0;
+  const radius = (scatter ? lerp(mode.reticle, mode.farReticle, falloff) : mode.radius) * scale;
+  ctx.setLineDash(ui.aimDash);
+  ring(x, y, radius, color.ink, ui.aimWidth + ui.aimOutline);
+  ring(x, y, radius, stroke, ui.aimWidth);
+  ctx.setLineDash([]);
+  if (scatter) {
+    for (const dot of scatterDots) {
+      const spread = scatterSpread(falloff, dot.spreadRoll);
+      const dotX = clamp(aim.x + dot.x * spread, 0, W);
+      const dotY = scatterLandingY(aim.y + dot.y * spread);
+      ctx.globalAlpha = dot.opacity;
+      rect(ctx, dotX - 1, dotY - 1, mode.dotSize + 2, mode.dotSize + 2, color.ink);
+      rect(ctx, dotX, dotY, mode.dotSize, mode.dotSize, stroke);
+    }
+    ctx.globalAlpha = 1;
+    return;
+  }
+  const gap = ui.aimGap * scale;
+  const arm = ui.aimArm * scale;
+  const length = arm - gap;
+  const width = ui.crossWidth * scale;
+  const half = Math.floor(width / 2);
+  const border = ui.aimOutline / 2;
+  for (const [left, top, w, h] of [
+    [x - arm, y - half, length, width], [x + gap, y - half, length, width],
+    [x - half, y - arm, width, length], [x - half, y + gap, width, length]
+  ]) {
+    rect(ctx, left - border, top - border, w + ui.aimOutline, h + ui.aimOutline, color.ink);
+    rect(ctx, left, top, w, h, stroke);
+  }
+  rect(ctx, x, y, 1, 1, stroke);
+}
+
+function drawChargeRing() {
+  if (!cannonCharge && !cannonStow) return;
+  const stowing = cannonStow && !cannonCharge;
+  const age = stowing ? clamp((clock - cannonStow.at) / cannon.stowTime, 0, 1) : 0;
+  const progress = stowing ? cannonStow.progress : clamp((clock - cannonCharge.at) / cannon.chargeTime, 0, 1);
+  const radius = cannon.chargeRing * (1 - smooth(age));
+  if (radius <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = 1 - age;
+  ring(aim.x, aim.y, radius, color.ink, ui.aimWidth);
+  ctx.beginPath();
+  ctx.arc(aim.x, aim.y, radius, -Math.PI / 2, -Math.PI / 2 + progress * 2 * Math.PI);
+  ctx.strokeStyle = color.waterShine;
+  ctx.lineWidth = ui.aimWidth;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawHitLabels() {
+  ctx.save();
+  ctx.font = `700 ${feedback.font}px ${ui.font}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.strokeStyle = "#000";
+  ctx.fillStyle = "#fff";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = feedback.outline;
+  for (const item of hitLabels) {
+    const age = clamp((clock - item.at) / feedback.life, 0, 1);
+    const y = Math.round(item.y - age * feedback.rise);
+    ctx.globalAlpha = 1 - age;
+    ctx.strokeText(item.value, Math.round(item.x), y);
+    ctx.fillText(item.value, Math.round(item.x), y);
+  }
+  ctx.restore();
+}
+
+function panel(x, y, w, h) {
+  const [shadowX, shadowY] = ui.panelShadow;
+  rect(ctx, x + shadowX, y + shadowY, w, h, color.ink);
+  rect(ctx, x, y, w, h, color.panelBorder);
+  rect(ctx, x + ui.drawEdge, y + ui.drawEdge, w - ui.drawEdge * 2, h - ui.drawEdge * 2, color.panel);
+  rect(ctx, x, y, ui.panelAccent, ui.drawEdge, color.teal);
+}
+
+function meterCapsule(x, y, w, h) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, h / 2);
+}
+
+function formatScore(units) {
+  return scoreFormat.format(units / score.scale);
+}
+
+function drawWeaponCard(x, y, width, height) {
+  const pad = ui.padding;
+  panel(x, y, width, height);
+  const elapsed = clock - weaponChangedAt;
+  if (elapsed < ui.weaponSweep) {
+    const progress = elapsed / ui.weaponSweep;
+    const direction = weaponMode > previousWeapon ? progress : 1 - progress;
+    const left = x + lerp(-ui.weaponSweepWidth, width, smooth(direction));
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x + ui.drawEdge, y + ui.drawEdge, width - 2 * ui.drawEdge, height - 2 * ui.drawEdge);
+    ctx.clip();
+    ctx.globalAlpha = ui.weaponSweepAlpha * Math.sin(Math.PI * progress);
+    rect(ctx, left, y, ui.weaponSweepWidth, height, color.waterShine);
+    ctx.restore();
+  }
+  const mode = water.modes[weaponMode];
+  const oldMode = water.modes[previousWeapon];
+  const [titleY, titleSize] = ui.weaponTitle;
+  label(mode.name, x + pad, y + titleY, titleSize, color.light);
+  const [ruleY, ruleHeight] = ui.weaponRule;
+  rect(ctx, x + pad, y + ruleY, width - 2 * pad, ruleHeight, color.panelBorder);
+  const [offsetY, size] = ui.weaponStats;
+  const statY = y + offsetY;
+  const progress = smooth(clamp(elapsed / ui.weaponStatTime, 0, 1));
+  const slide = ui.weaponStatSlide;
+  for (let i = 0; i < ui.weaponLabels.length; i++) {
+    const columnX = x + ui.weaponColumns[i];
+    const valueX = columnX + ui.weaponValueOffset;
+    label(ui.weaponLabels[i], columnX, statY, size, color.text);
+    if (progress < 1 && oldMode.stats[i] !== mode.stats[i]) {
+      ctx.globalAlpha = 1 - progress;
+      label(oldMode.stats[i], valueX, statY - slide * progress, size, color.light);
+      ctx.globalAlpha = progress;
+      label(mode.stats[i], valueX, statY + slide * (1 - progress), size, color.light);
+      ctx.globalAlpha = 1;
+    } else {
+      label(mode.stats[i], valueX, statY, size, color.light);
+    }
+  }
+}
+
+function drawSkillCard(box, name, glyph, ready, both, remaining, requirement, charging = null) {
+  const [x, y, width, height] = box;
+  panel(...box);
+  const [iconX, iconY, iconW, iconH] = overlay.skillIcon;
+  const pulse = (1 + Math.sin(clock * overlay.skillGlowHz * 2 * Math.PI)) / 2;
+  const active = ready || charging !== null;
+  if (active) {
+    ctx.globalAlpha = overlay.skillGlow * (both ? pulse : (1 + pulse) / 2);
+    rect(ctx, x + ui.drawEdge, y + ui.drawEdge, width - 2 * ui.drawEdge, height - 2 * ui.drawEdge, color.waterMain);
+    ctx.globalAlpha = 1;
+  }
+  rect(ctx, x + iconX, y + iconY, iconW, iconH, color.ink);
+  const ink = active ? color.waterShine : color.muted;
+  for (const part of glyph) detail(ctx, x + iconX, y + iconY, part, ink);
+  const [tx, ty, font] = overlay.skillText;
+  label(name, x + tx, y + ty, font, active ? color.light : color.text);
+  const [rx, ry, statusFont] = overlay.skillStatus;
+  let status = remaining > 0 ? `${Math.ceil(remaining)}s` : ready ? "就绪" : requirement;
+  if (charging !== null) {
+    status = charging >= 1 ? "松开" : `${((1 - charging) * cannon.chargeTime).toFixed(1)}s`;
+    const [left, top, thick] = overlay.skillFill;
+    bar([x + left, y + top, width - 2 * left, thick], charging, color.waterShine);
+  }
+  label(status, x + width + rx, y + ry, statusFont, ink, { align: "right" });
+}
+
+function drawSkills() {
+  const qReady = rainReady();
+  const eReady = cannonReady();
+  const both = qReady && eReady;
+  const charge = cannonCharge ? clamp((clock - cannonCharge.at) / cannon.chargeTime, 0, 1) : null;
+  drawSkillCard(overlay.rainSkill, "Q 黄金暴雨", overlay.rainGlyph, qReady, both, rainWait(), "1.5L");
+  drawSkillCard(overlay.cannonSkill, "E 高压水炮", overlay.cannonGlyph, eReady, both, cannonWait(), `${cannon.combo} 连击`, charge);
+}
+
+function drawUI() {
+  const m = ui.margin;
+  const pad = ui.padding;
+  const [panelWidth, panelHeight] = ui.panel;
+  const lowerY = H - m - panelHeight;
+  const text = (value, x, y, [offset, size], fill, options) => label(value, x, y + offset, size, fill, options);
+  panel(m, m, panelWidth, panelHeight);
+  text("分数", m + pad, m, ui.scoreLabel, color.text);
+  text(formatScore(scoreUnits), m + pad, m, ui.scoreValue, color.light, { mono: true });
+  text("×" + (multiplierUnits() / score.scale).toFixed(score.decimals), m + panelWidth - pad, m, ui.scoreMultiplier,
+    combo ? color.blue : color.text, { mono: true, align: "right" });
+  const [audienceX, audienceY, audienceFont] = overlay.audience;
+  const golden = audienceDisplay > audience.gold;
+  const offset = golden ? Math.sin(clock * audience.shakeHz) * audience.shake : 0;
+  label(audienceLabel, audienceX + offset, audienceY, audienceFont,
+    golden ? color.waterShine : audienceDisplay > audience.highlight ? color.light : color.text);
+
+  panel(m, lowerY, panelWidth + ui.bladderPanelExtra, panelHeight);
+  text("尿意", m + pad, lowerY, ui.bladderLabel, color.text);
+  const level = clamp(bladder / ultimate.charge, 0, 1);
+  const charged = bladder >= ultimate.charge;
+  const blink = Math.floor(clock * ui.meterBlinkHz) % 2;
+  const meterColor = bladder > water.capacity
+    ? (blink ? color.white : color.bladderFlashDim)
+    : color.bladderAmber;
+  const liters = (Math.floor(bladder) / water.capacity).toFixed(ui.volumeDecimals).replace(/0$/, "");
+  text(liters + "L", m + panelWidth, lowerY, ui.bladderValue, meterColor,
+    { mono: true, align: "right" });
+  const [meterW, meterH] = ui.meter;
+  const meterX = m + ui.meterOffset[0];
+  const meterY = lowerY + ui.meterOffset[1];
+  meterCapsule(meterX, meterY, meterW, meterH);
+  ctx.fillStyle = color.ink;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  rect(ctx, meterX, meterY, meterW * level, meterH, meterColor);
+  rect(ctx, meterX + meterW * water.capacity / ultimate.charge, meterY, overlay.meterTick, meterH, color.panelBorder);
+  ctx.restore();
+  if (charged && blink) {
+    ctx.strokeStyle = color.waterShade;
+    ctx.lineWidth = ui.meterGlow;
+    ctx.stroke();
+  }
+  ctx.strokeStyle = charged && blink ? color.waterShine : color.panelBorder;
+  ctx.lineWidth = ui.meterBorder;
+  ctx.stroke();
+
+  const [weaponW, weaponH] = ui.weapon;
+  const weaponX = W - m - weaponW;
+  drawWeaponCard(weaponX, lowerY, weaponW, weaponH);
+
+  const [hintX, hintY, hintFont] = ui.instruction;
+  detail(ctx, hintX, hintY, ui.instructionBox, color.panel);
+  label(bladder === 0 ? "松开左键恢复" : stageIndex === 0 ? "按住左键喷水" : "移动瞄准 · 松开恢复",
+    hintX, hintY, hintFont, color.text, { align: "center" });
+  drawChapterUI();
+  drawBalanceUI();
+  drawMutedBarrageIcon();
+  drawSkills();
+}
+
+function centered(value, position, fill = color.light, mono = false) {
+  label(value, ...position, fill, { align: "center", mono });
+}
+
+function bar(box, progress, fill) {
+  const [x, y, width, height] = box;
+  rect(ctx, x, y, width, height, color.ink);
+  rect(ctx, x, y, width * clamp(progress, 0, 1), height, fill);
+}
+
+function drawChapterUI() {
+  const waveOpacity = 1 - (clock - waveChangedAt) / wave.bannerTime;
+  if (waveOpacity > 0) {
+    ctx.globalAlpha = waveOpacity;
+    centered(isWavePeak() ? "人又多了" : "喘口气", overlay.waveLabel, color.goldLight);
+    ctx.globalAlpha = 1;
+  }
+  const stage = stages.list[stageIndex];
+  const title = `第 ${stageIndex + 1} 章 · ${stage.name}`;
+  const elapsed = clock - stageIndex * stages.duration;
+  const remaining = Math.max(0, stages.duration - elapsed);
+  panel(...overlay.chapter);
+  centered(title + (remaining > 0 ? `   ${Math.ceil(remaining)}s` : "   持续涌入"), overlay.chapterLabel);
+  bar(overlay.chapterBar, remaining / stages.duration, color.teal);
+  const opacity = 1 - (clock - bannerAt) / stages.bannerTime;
+  if (opacity > 0) {
+    ctx.globalAlpha = opacity;
+    centered(title, overlay.chapterBanner);
+    ctx.globalAlpha = 1;
+  }
+  if (combo >= audio.comboStep && clock - lastHit < fx.laughTime) {
+    centered("哈哈哈", overlay.laugh, color.muted);
+  }
+  const wasHit = boss && clock - boss.hitAt < truck.hitLabel;
+  if (wasHit) drawBossHit();
+  if (!boss || boss.hp === 0) return;
+  panel(...overlay.boss);
+  centered("BOSS：消防车", overlay.bossLabel, color.red);
+  bar(overlay.bossBar, boss.hp / truck.hp, color.red);
+  if (bossWarning() && !boss.dodged) {
+    panel(...overlay.prompt);
+    const [x, y, size] = overlay.arrow;
+    ctx.beginPath();
+    ctx.moveTo(x - size, y);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x, y + size);
+    ctx.closePath();
+    ctx.fillStyle = color.red;
+    ctx.fill();
+    centered("水柱来了！按空格闪开", overlay.promptLabel, color.red);
+  }
+  if (!wasHit && clock - boss.dodgeAt < truck.dodgeLabel) centered("已闪开", overlay.bossDodge, color.blueLight);
+}
+
+function drawBossHit() {
+  panel(...overlay.prompt);
+  centered("被冲了个趔趄！", overlay.bossHit, color.red);
+}
+
+function drawBalanceUI(timeSinceDamage = clock - lastDamageAt) {
+  panel(...overlay.balancePanel);
+  label("平衡", ...overlay.balanceLabel, color.text);
+  const low = balance < balanceRules.warningBelow;
+  label(String(low ? Math.floor(balance) : Math.ceil(balance)), ...overlay.balanceNumber,
+    low ? color.red : color.light, { align: "right", mono: true });
+  if (timeSinceDamage < balanceRules.flashTime) {
+    rect(ctx, ...overlay.balanceBar, color.white);
+    return;
+  }
+  const blink = Math.floor(clock * balanceRules.blinkHz) % 2;
+  const fill = low ? (blink ? color.red : color.darkRed) : color.green;
+  bar(overlay.balanceBar, balance / balanceRules.max, fill);
+}
+
+function drawScreenEffects() {
+  if (rainAt !== -Infinity) {
+    const t = clock - rainAt;
+    ctx.globalAlpha = fx.washAlpha * (1 - t / ultimate.duration);
+    rect(ctx, 0, 0, W, H, color.waterMain);
+    ctx.globalAlpha = 1 - t / ultimate.duration;
+    for (const streak of rainStreaks) {
+      const y = (streak.y + H + t * streak.speed) % (2 * H) - H;
+      drawWaterParticle(streak.x, y, streak.size, streak.length);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const age = (clock - rescueAt) / revive.titleTime;
+  if (age < 1) {
+    ctx.globalAlpha = 1 - age;
+    const title = revive.titles[Number(rescueCount >= revive.masterCount)];
+    centered(title, overlay.rescueTitle, color.waterShine);
+    centered(`+${fall.points}`, overlay.rescueBonus, color.goldLight, true);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawFacade(distance, target = ctx) {
+  rect(target, 0, 0, W, H, color.ink);
+  const [wallX, wallW] = fall.facade;
+  rect(target, wallX, 0, wallW, H, color.roof);
+  const [pitchX, pitchY] = fall.windowPitch;
+  const scroll = (distance % pitchY + pitchY) % pitchY;
+  for (let y = scroll - pitchY; y < H; y += pitchY) {
+    for (let x = wallX + fall.windowStart; x + fall.windowSize[0] < wallX + wallW; x += pitchX) {
+      rect(target, x, y, ...fall.windowSize, color.facadeGlass);
+      rect(target, x, y, fall.windowSize[0], ui.drawEdge, color.railLight);
+    }
+  }
+}
+
+function drawGround(y, wet = false) {
+  rect(ctx, 0, y, W, Math.max(0, H - y), color.fascia);
+  rect(ctx, 0, y, W, revive.groundLip, color.railLight);
+  if (wet) detail(ctx, W / 2, y, revive.pool, color.waterMain);
+}
+
+function drawElevation(floor, height) {
+  centered(`${floor}F`, overlay.floor, color.white, true);
+  centered(`${height.toFixed(fall.heightDecimals[Number(height <= fall.qteHeight)])} m`, overlay.altitude, color.blueLight, true);
+}
+
+function drawFallCameo() {
+  if (!fallCameo) return;
+  const age = fallingTime - fallCameo.at;
+  if (age < 0 || age >= cameo.time) return;
+  const event = fallCameo.scene;
+  const wet = event.wet && age >= cameo.wetAt;
+  const x = cameo.x;
+  const y = lerp(...cameo.flyY, age / cameo.time);
+  const [wide, height] = cameo.window;
+  rect(ctx, x, y, wide, height, color.railLight);
+  detail(ctx, x, y, cameo.inset, color.facadeGlass);
+  const [bodyW, bodyH] = cameo.personSize;
+  const [headW, headH] = cameo.head;
+  for (const [px, py, shirt] of event.people) {
+    const top = y + py - bodyH;
+    rect(ctx, x + px - bodyW / 2, top + headH, bodyW, bodyH - headH, color[shirt]);
+    rect(ctx, x + px - headW / 2, top, headW, headH, color.skin[0]);
+    if (wet) rect(ctx, x + px - headW / 2, top + 2, headW, 2, color.ink);
+  }
+  for (const [left, top, w, h, fill] of event.props) rect(ctx, x + left, y + top, w, h, color[fill]);
+  for (const [left, top, w, h, fill] of event.quilts ?? []) {
+    rect(ctx, x + left, y + top, w, h, wet ? color.waterShade : color[fill]);
+    rect(ctx, x + left + 3, y + top + 5, w - 6, 2, wet ? color.waterMain : color.light);
+  }
+  detail(ctx, x, y, cameo.ledge, color.railLight);
+  label(event.floor + "F", x + cameo.floorLabel[0], y + cameo.floorLabel[1],
+    cameo.floorLabel[2], color.text, { mono: true });
+  if (wet) {
+    const spread = (age - cameo.wetAt) / cameo.splashTime;
+    if (spread < 1) {
+      ctx.globalAlpha = 1 - spread;
+      for (let i = 0; i < cameo.splashCount; i++) {
+        const a = i * 2 * Math.PI / cameo.splashCount;
+        drawWaterParticle(x + wide / 2 + Math.cos(a) * spread * cameo.splashDistance,
+          y + cameo.splashY + Math.sin(a) * spread * cameo.splashY, water.dropletSize);
+      }
+      ctx.globalAlpha = 1;
+    }
+  }
+  if (!event.wet || wet) {
+    for (const [text, anchor] of event.bubbles) statusLabel(text, x + anchor, y + cameo.dialogY, color.light);
+  }
+}
+
+function drawFalling() {
+  const descent = Math.min(fallingTime, fall.duration - fall.window);
+  const progress = descent / (fall.duration - fall.window);
+  const height = lerp(fall.qteHeight, fall.height, 1 - progress ** fall.heightEase);
+  drawFacade(-descent * fall.facadeScroll);
+  const replay = gameState === "replay";
+  if (qteOpen()) drawGround(revive.groundY);
+  drawElevation(floorAtTime(), height);
+  if (!replay && fallingTime < fall.reasonTime && damageSource) {
+    centered(fall.reasons[damageSource], overlay.fallReason, color.goldLight);
+  }
+  if (!replay && fallingTime < balanceRules.flashTime) drawBalanceUI(fallingTime);
+  if (!replay && fallingTime < truck.hitLabel && damageSource === "truck") drawBossHit();
+  drawFallCameo();
+  if (!replay && qteOpen()) {
+    panel(...overlay.qteBox);
+    centered("落 地 水！按 空格", overlay.qteLabel, color.waterShine);
+    bar(overlay.qteBar, (fall.duration - fallingTime) / fall.window, color.waterMain);
+  }
+}
+
+function drawRevivalFigure(x, feet, angle = 0, kneeling = false, nozzle = false) {
+  const s = revive.sprite;
+  ctx.save();
+  ctx.translate(x, feet);
+  // 翻转只作用于主角像素图，建筑、镜头和 HUD 始终保持水平。
+  if (angle) {
+    ctx.translate(0, revive.flipPivot);
+    ctx.rotate(angle);
+    ctx.translate(0, -revive.flipPivot);
+  }
+  ctx.scale(revive.actorSize, revive.actorSize);
+  detail(ctx, 0, 0, s.outline, color.ink);
+  detail(ctx, 0, 0, s.face, color.skin[0]);
+  detail(ctx, 0, 0, s.hair, color.ink);
+  detail(ctx, 0, 0, s.shirt, color.teal);
+  detail(ctx, 0, 0, s.stripe, color.blueLight);
+  detail(ctx, 0, 0, s.belt, color.ink);
+  for (const arm of s.arms) detail(ctx, 0, 0, arm, color.skin[0]);
+  for (const leg of kneeling ? s.knee : s.legs) detail(ctx, 0, 0, leg, color.ink);
+  if (nozzle) detail(ctx, 0, 0, s.nozzle, color.waterShine);
+  ctx.restore();
+}
+
+function drawRevivalJet(pose, elapsed) {
+  const { x, feet, ground } = pose;
+  const end = Math.min(ground, H);
+  const length = end - feet;
+  const ripple = Math.sin(elapsed * revive.jetWanderHz) * revive.jetWander;
+  const [wide, mid, core] = revive.jetWidths;
+  rect(ctx, x - wide / 2, feet, wide, length, color.waterShade);
+  rect(ctx, x - mid / 2 + ripple, feet, mid, length, color.waterMain);
+  rect(ctx, x - core / 2 + ripple, feet, core, length, color.waterShine);
+  const speckSize = revive.particleScale * water.dropletSize;
+  for (let i = 0; i < revive.jetSpecks; i++) {
+    const step = (i / revive.jetSpecks + elapsed * revive.jetParticleFall) % 1;
+    const spread = Math.sin(i + elapsed * revive.jetWanderHz) * wide * step;
+    drawWaterParticle(x + spread, feet + step * length, speckSize);
+  }
+}
+
+// 先滑入屋檐与栏杆。越栏后压缩外墙的可见高度，逐步露出俯视广场。
+function drawRoofTransition(offset, facadeDistance, facadeDepth) {
+  ctx.save();
+  ctx.translate(0, offset);
+  if (offset > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, -offset, W, offset);
+    ctx.clip();
+    for (let y = -roof.tile; y > -offset - roof.tile; y -= roof.tile) {
+      for (let x = 0; x < W; x += roof.tile) {
+        ctx.drawImage(background, 0, 0, roof.tile, roof.tile, x, y, roof.tile, roof.tile);
+      }
+    }
+    ctx.restore();
+  }
+  drawRooftop();
+  ctx.restore();
+  if (facadeDepth === 0) return;
+  const eave = Math.round(plaza.top + offset);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, eave, W, H - eave);
+  ctx.clip();
+  if (facadeDepth === 1) {
+    drawFacade(facadeDistance);
+  } else {
+    drawFacade(facadeDistance, facadeContext);
+    const height = H - eave;
+    ctx.globalAlpha = Math.sqrt(facadeDepth);
+    ctx.drawImage(facadeLayer, 0, eave, W, height, 0, eave, W, height * facadeDepth);
+  }
+  ctx.restore();
+}
+
+function drawRevival() {
+  const r = revival;
+  const baseScroll = -(fall.duration - fall.window) * fall.facadeScroll;
+  const t = r.elapsed;
+  const landingProgress = clamp(t / (revive.landTime * revive.landContact), 0, 1);
+  let strength = 0;
+  if (r.phase === "splash") strength = revive.splashShake * (1 - t / revive.splashTime);
+  if (r.phase === "rise") strength = revive.riseShake * (1 - t / revive.riseTime);
+  if (r.phase === "land" && r.touchedDown) {
+    const timeSinceContact = t - revive.landTime * revive.landContact;
+    strength = revive.landShake * clamp(1 - timeSinceContact / (revive.landTime * (1 - revive.landContact)), 0, 1);
+  }
+  rect(ctx, 0, 0, W, H, color.ink);
+  ctx.save();
+  ctx.translate(Math.sin(t * revive.shakeHz) * strength, Math.cos(t * revive.shakeHz) * strength);
+
+  if (r.phase === "splash") {
+    drawFacade(baseScroll);
+    drawGround(revive.groundY, true);
+    const progress = t / revive.splashTime;
+    drawSplash(r.impact, t, revive.particleScale, revive.splashLife);
+    ctx.globalAlpha = 1 - progress;
+    ring(W / 2, revive.groundY, lerp(...revive.impactRings, progress), color.waterMain, overlay.rescueRingWidth);
+    ctx.globalAlpha = 1;
+    drawRevivalFigure(W / 2, revive.figureY[0]);
+    ctx.restore();
+    const [x, y, size] = overlay.rescue;
+    const [start, peak, end] = revive.popScale;
+    const scale = progress < revive.popPeak ? lerp(start, peak, progress / revive.popPeak)
+      : lerp(peak, end, (progress - revive.popPeak) / (1 - revive.popPeak));
+    centered("落 地 水", [x, y, size * scale], color.waterShine);
+    return;
+  }
+
+  if (r.phase === "rise") {
+    const progress = t / revive.riseTime;
+    const pose = risePose(progress);
+    const scroll = baseScroll * (1 - progress);
+    if (pose.approach > 0) drawRoofTransition(pose.roofOffset, scroll, 1);
+    else drawFacade(scroll);
+    if (pose.ground < H) drawGround(pose.ground, true);
+    drawRevivalJet(pose, t);
+    for (const splash of r.splashes) drawSplash(splash, t, revive.particleScale);
+    drawRevivalFigure(pose.x, pose.feet, 0, false, true);
+    ctx.restore();
+    ctx.globalAlpha = 1 - pose.approach;
+    drawElevation(Math.round(lerp(1, fall.floors, progress)), lerp(fall.qteHeight, fall.height, progress));
+    centered("连按空格加速", overlay.rescueTip, color.blueLight);
+    ctx.globalAlpha = 1;
+    return;
+  }
+
+  const settle = smooth(clamp(t / revive.landTime, 0, 1));
+  const flip = smooth(landingProgress);
+  const roofOffset = lerp(revive.roofOffset, 0, settle);
+  const clearedFeet = risePose(1).feet - revive.roofOffset;
+  const lift = revive.flipHeight * Math.sin(flip * Math.PI);
+  const feet = roofOffset + lerp(clearedFeet, revive.roofFeet, flip) - lift;
+  drawRoofTransition(roofOffset, roofOffset - revive.roofOffset, 1 - settle);
+  for (const splash of r.splashes) {
+    if (revive.riseTime + t - splash.at < water.splashTime) drawSplash(splash, revive.riseTime + t, revive.particleScale);
+  }
+  ctx.globalAlpha = 1 - smooth(clamp((t / revive.landTime - revive.figureFadeAt) / (1 - revive.figureFadeAt), 0, 1));
+  drawRevivalFigure(W / 2, feet, r.touchedDown ? 0 : 2 * Math.PI * flip, r.touchedDown);
+  ctx.restore();
+  ctx.globalAlpha = Math.sin(t / revive.landTime * Math.PI);
+  centered(`${fall.floors}F  ·  ${fall.height}m`, overlay.rescueLanding, color.blueLight, true);
+  ctx.globalAlpha = 1;
+}
+
+function buttonContains([x, y, w, h], point) {
+  return !!point && point.x >= x && point.x <= x + w && point.y >= y && point.y <= y + h;
+}
+
+function drawButton(box, text, primary = false) {
+  const [x, y, w, h] = box;
+  const hover = buttonContains(box, mousePosition);
+  const fill = primary ? (hover ? color.waterShine : color.waterMain) : (hover ? color.panelBorder : color.panel);
+  rect(ctx, x, y, w, h, fill);
+  centered(text, [x + w / 2, y + h / 2, result.buttonFont], primary ? color.ink : color.light);
+}
+
+function drawModal() {
+  ctx.globalAlpha = overlay.shade;
+  rect(ctx, 0, 0, W, H, color.ink);
+  ctx.globalAlpha = 1;
+  panel(...result.box);
+  centered("泼水节结束", result.title);
+  centered(formatScore(scoreUnits), result.points, color.light, true);
+  const rank = result.ranks.find(([threshold]) => soakedCount >= threshold)[1];
+  centered(rank, result.rank, color.waterShine);
+  centered(`最高分  ${scoreFormat.format(highScore)}`, result.best, color.text);
+  if (newRecord) centered("新纪录！", result.record, color.waterShine);
+  const [x, first, size] = result.stat;
+  centered(`被消防车冲下天台 ${bossFalls} 次`, [x, first, size], color.text);
+  centered(`最高连击 ${highestCombo}`, [x, first + result.statGap, size], color.text);
+  centered(`围观峰值 ${scoreFormat.format(audiencePeak)} 人`, [x, first + 2 * result.statGap, size], color.text);
+  drawButton(result.restart, "点击重开", true);
+  drawButton(result.alternate, gameState === "settlement" ? "继续挑战" : "重看坠落");
+  if (newRecord && resultTime < result.flashTime) {
+    ctx.globalAlpha = result.flashAlpha * (1 - resultTime / result.flashTime);
+    rect(ctx, 0, 0, W, H, color.waterMain);
+    ctx.globalAlpha = 1;
+    centered("新纪录！", result.record, color.goldLight);
+  }
+}
+
+function drawTutorial() {
+  rect(ctx, 0, 0, W, H, color.ink);
+  panel(...overlay.tutorial);
+  centered("天台水枪", overlay.tutorialTitle);
+  centered("致敬原视频 · 纯属娱乐", overlay.tutorialIntro, color.text);
+  rect(ctx, ...overlay.tutorialRule, color.panelBorder);
+  const controls = [
+    ["左键", "喷水"],
+    ["F 或 1、2", "切换模式"],
+    ["空格", "闪避"],
+    ["Q", "黄金暴雨"],
+    ["E", "高压水炮（按住蓄力）"],
+    ["P 暂停", "M 弹幕 · N 音乐"]
+  ];
+  const [left, first, step] = overlay.tutorialRows;
+  controls.forEach(([title, text], i) => {
+    const y = first + i * step;
+    label(title, left, y, overlay.tutorialFont, color.waterShine);
+    label(text, overlay.tutorialTextX, y, overlay.tutorialFont, color.text);
+  });
+  drawButton(result.start, "点击开始", true);
+}
+
+function cannonLine(beam, start, end, width, fill) {
+  ctx.beginPath();
+  ctx.moveTo(beam.x + beam.ux * start, beam.y + beam.uy * start);
+  ctx.lineTo(beam.x + beam.ux * end, beam.y + beam.uy * end);
+  ctx.lineWidth = width;
+  ctx.strokeStyle = fill;
+  ctx.stroke();
+}
+
+function drawCannonTrace() {
+  if (!cannonBeam) return;
+  const fade = 1 - (clock - cannonBeam.at) / cannon.traceTime;
+  if (fade <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = fade * cannon.traceOpacity;
+  cannonLine(cannonBeam, 0, cannonBeam.length, cannon.width, color.waterMain);
+  ctx.restore();
+}
+
+function drawCannonRig(x, y, retreat) {
+  ctx.save();
+  ctx.translate(x, y + cannon.stowOffset * retreat);
+  ctx.rotate(cannon.stowTilt * (1 - retreat));
+  ctx.scale(1 - retreat / 2, 1 - retreat);
+  for (const hand of cannon.stowHands) detail(ctx, 0, 0, hand, color.skin[0]);
+  detail(ctx, 0, 0, cannon.stowBarrel, color.panelBorder);
+  ctx.restore();
+}
+
+function drawCannonEffect() {
+  if (cannonCharge) {
+    const x = W / 2;
+    const y = H - cannon.nozzleInset;
+    const progress = clamp((clock - cannonCharge.at) / cannon.chargeTime, 0, 1);
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(aim.x, aim.y);
+    ctx.lineWidth = cannon.aimLine;
+    ctx.strokeStyle = color.white;
+    ctx.stroke();
+    drawCannonRig(x, y, 0);
+    const jitter = cannon.jitter * progress;
+    ctx.beginPath();
+    ctx.arc(x + Math.sin(clock * cannon.jitterHz) * jitter, y + Math.cos(clock * cannon.jitterHz) * jitter,
+      cannon.nozzleRadius * progress, 0, 2 * Math.PI);
+    ctx.fillStyle = color.waterMain;
+    ctx.fill();
+  }
+  if (cannonStow && !cannonCharge) {
+    const t = smooth(clamp((clock - cannonStow.at) / cannon.stowTime, 0, 1));
+    drawCannonRig(W / 2, H - cannon.nozzleInset, t);
+  }
+  if (!cannonBeam) return;
+  const beam = cannonBeam;
+  const progress = (clock - beam.at) / cannon.beamTime;
+  if (progress >= 1) return;
+  const front = beam.length * (1 - (1 - progress) ** 3);
+  const tail = beam.length * Math.max(0, 2 * progress - 1);
+  ctx.save();
+  ctx.globalAlpha = 1 - progress;
+  cannonLine(beam, tail, front, cannon.width + cannon.beamEdge, color.waterShade);
+  cannonLine(beam, tail, front, cannon.width, color.waterMain);
+  cannonLine(beam, tail, front, cannon.beamCore, color.waterShine);
+  for (let i = 0; i < cannon.foamCount; i++) {
+    const spread = Math.sin(i * cannon.jitter + clock * cannon.jitterHz) * cannon.width / 2;
+    const along = lerp(tail, front, (i / cannon.foamCount + progress) % 1);
+    const size = lerp(...cannon.foamSize, (1 + Math.cos(i)) / 2);
+    rect(ctx, beam.x + beam.ux * along - beam.uy * spread, beam.y + beam.uy * along + beam.ux * spread,
+      size, size, color.white);
+  }
+  ctx.restore();
+}
+
+function damageDrop() {
+  const t = (clock - lastDamageAt) / balanceRules.dropTime;
+  const damage = t < 1 ? balanceRules.dropPixels * Math.sin(Math.PI * t) : 0;
+  const recoil = cannonBeam ? (clock - cannonBeam.at) / cannon.recoilTime : Infinity;
+  return Math.max(damage, recoil < 1 ? cannon.recoil * Math.sin(Math.PI * recoil) : 0);
+}
+
+function drawRooftop() {
+  ctx.drawImage(background, 0, 0);
+  for (const splash of splashes) {
+    if (splash.y < plaza.top) drawSplash(splash);
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, plaza.top, W, H - plaza.top);
+  ctx.clip();
+  drawCannonTrace();
+  drawPuddles();
+  drawSupplies();
+  const ordered = people.slice().sort((a, b) => a.y - b.y);
+  for (const p of ordered) drawPerson(p);
+  drawBoss();
+  for (const splash of splashes) {
+    if (splash.y >= plaza.top) drawSplash(splash);
+  }
+  drawWetParticles();
+  drawExplosion();
+  for (const p of ordered) wetBubble(p);
+  for (const p of officers) drawOfficer(p);
+  for (const p of officers) drawOfficerStatus(p);
+  ctx.restore();
+  for (const shot of shots) drawShot(shot);
+  drawBossJet();
+  drawCans();
+  drawHitLabels();
+}
+
+function draw() {
+  ctx.setTransform(ratioX, 0, 0, ratioY, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  drawGameFrame();
+  if (paused) {
+    ctx.globalAlpha = result.pauseShade;
+    rect(ctx, 0, 0, W, H, "#000");
+    ctx.globalAlpha = 1;
+    centered("已暂停 · 按 P 继续", result.pause);
+  }
+}
+
+function drawGameFrame() {
+  if (gameState === "falling" || gameState === "replay") {
+    drawFalling();
+    return;
+  }
+  if (gameState === "reviving") {
+    drawRevival();
+    return;
+  }
+  if (gameState === "gameover") {
+    drawFacade(-(fall.duration - fall.window) * fall.facadeScroll);
+    drawGround(revive.groundY);
+    drawModal();
+    return;
+  }
+  if (gameState === "settlement") {
+    drawRooftop();
+    drawModal();
+    return;
+  }
+  if (gameState === "menu") {
+    drawTutorial();
+    return;
+  }
+  rect(ctx, 0, 0, W, H, color.ink);
+  ctx.save();
+  if (gameState === "playing") ctx.translate(0, damageDrop());
+  drawRooftop();
+  if (gameState === "playing") {
+    if (!paused) syncAim();
+    drawCannonEffect();
+    drawAim();
+    drawChargeRing();
+  }
+  ctx.restore();
+  if (gameState === "playing") {
+    drawScreenEffects();
+    drawBarrage();
+    drawUI();
+    if (cannonFlashFrames > 0) {
+      if (!paused) cannonFlashFrames--;
+      ctx.globalAlpha = cannon.flashAlpha;
+      rect(ctx, 0, 0, W, H, color.white);
+      ctx.globalAlpha = 1;
+    }
+    if (soakFlashFrames > 0) {
+      if (!paused) soakFlashFrames--;
+      ctx.globalAlpha = feedback.soakFlash;
+      rect(ctx, 0, 0, W, H, "#fff");
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function resize() {
+  const scale = Math.min(innerWidth / W, innerHeight / H);
+  const dpr = Math.min(devicePixelRatio || 1, CONFIG.maxPixelRatio);
+  canvas.style.width = (W * scale) + "px";
+  canvas.style.height = (H * scale) + "px";
+  canvas.width = Math.max(1, Math.round(W * scale * dpr));
+  canvas.height = Math.max(1, Math.round(H * scale * dpr));
+  ratioX = canvas.width / W;
+  ratioY = canvas.height / H;
+}
+
+function pointAt(event) {
+  const box = canvas.getBoundingClientRect();
+  mousePosition = { x: (event.clientX - box.left) * W / box.width, y: (event.clientY - box.top) * H / box.height };
+  syncAim();
+}
+
+function syncAim() {
+  if (paused || gameState !== "playing") return;
+  let x = mousePosition?.x ?? W / 2;
+  let y = (mousePosition?.y ?? (plaza.top + H) / 2) - damageDrop();
+  if (cannonCharge) {
+    x = cannonCharge.x + (x - cannonCharge.mouseX) * cannon.aimSpeed;
+    y = cannonCharge.y + (y - cannonCharge.mouseY) * cannon.aimSpeed;
+  }
+  const scatter = weaponMode === 1;
+  aim.x = scatter ? x : clamp(x, plaza.aimMargin, W - plaza.aimMargin);
+  aim.y = scatter ? y : clamp(y, plaza.aimTop, H - plaza.aimMargin);
+  if (mousePosition) canvas.style.cursor = (scatter || (y >= plaza.aimTop && y <= H)) ? "none" : "default";
+}
+
+function release() {
+  firing = false;
+  emitAcc = 0;
+  const id = contactId;
+  contactId = null;
+  if (id !== null && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  syncSpraySound();
+}
+
+function setPaused(value, focusLost = false) {
+  if (gameState !== "playing" && gameState !== "falling" && gameState !== "reviving" && gameState !== "replay") return;
+  if (focusLost && cannonCharge) chargeReleasedWhilePaused = true;
+  if (paused === value) return;
+  paused = value;
+  if (paused) {
+    release();
+    sound?.ac.suspend().catch(() => {});
+    canvas.style.cursor = "default";
+  } else {
+    if (chargeReleasedWhilePaused) cancelCannonCharge();
+    chargeReleasedWhilePaused = false;
+    lastFrame = null;
+    sound?.ac.resume().catch(() => {});
+    syncAim();
+  }
+}
+
+function handleScreenClick(event) {
+  if (gameState === "playing") return false;
+  pointAt(event);
+  if (paused) return true;
+  if (gameState === "menu" && buttonContains(result.start, mousePosition)) {
+    initSound();
+    startGame();
+    return true;
+  }
+  if (gameState !== "settlement" && gameState !== "gameover") return true;
+  if (buttonContains(result.restart, mousePosition)) {
+    initSound();
+    startGame();
+  } else if (buttonContains(result.alternate, mousePosition)) {
+    if (gameState === "settlement") {
+      gameState = "playing";
+      lastFrame = null;
+      sound?.ac.resume().catch(() => {});
+    } else {
+      resultTime = Math.max(resultTime, result.flashTime);
+      replayFailedFall();
+    }
+  }
+  return true;
+}
+
+window.addEventListener("mousemove", (event) => {
+  if (contactId !== null) return;
+  if (firing && !(event.buttons & 1)) release();
+  if (firing || event.target === canvas) pointAt(event);
+});
+canvas.addEventListener("mousedown", (event) => {
+  if (event.button === 2) {
+    event.preventDefault();
+    if (!paused && gameState === "playing" && cannonCharge) cancelCannonCharge();
+    return;
+  }
+  if (event.button !== 0 || firing) return;
+  if (handleScreenClick(event) || paused || rainAt !== -Infinity) return;
+  pointAt(event);
+  firing = true;
+  syncSpraySound();
+});
+canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+window.addEventListener("mouseup", (event) => {
+  if (event.button === 0 && contactId === null) release();
+});
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "mouse" || event.button !== 0 || firing) return;
+  event.preventDefault();
+  if (handleScreenClick(event) || paused || rainAt !== -Infinity) return;
+  pointAt(event);
+  contactId = event.pointerId;
+  firing = true;
+  canvas.setPointerCapture(event.pointerId);
+  syncSpraySound();
+});
+canvas.addEventListener("pointermove", (event) => {
+  if (event.pointerId === contactId) pointAt(event);
+});
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(type, (event) => {
+    if (event.pointerId === contactId) release();
+  });
+}
+window.addEventListener("blur", () => setPaused(true, true));
+window.addEventListener("resize", resize);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) setPaused(true, true);
+});
+
+window.addEventListener("keydown", (event) => {
+  if (event.repeat) return;
+  const key = event.code;
+  if (gameState === "menu") return;
+  if (event.ctrlKey || event.altKey || event.metaKey || event.key === "Shift") return;
+  if (key === "KeyN") { toggleMusic(); return; }
+  if (key === "KeyP") { setPaused(!paused); return; }
+  if (paused) return;
+  if (key === "Space") event.preventDefault();
+  if (gameState === "falling") {
+    if (key === "Space" && qteOpen()) beginRevival();
+    else if (key === "Space" || qteOpen()) finishGame();
+    return;
+  }
+  if (gameState === "reviving") {
+    if (key === "Space" && revival.phase === "rise") revival.boostLeft = revive.boostHold;
+    return;
+  }
+  if (key === "KeyR") {
+    startGame();
+    return;
+  }
+  if (gameState !== "playing") return;
+  if (key === "KeyF") setWeaponMode(1 - weaponMode);
+  if (key === "Digit1" || key === "Numpad1") setWeaponMode(0);
+  if (key === "Digit2" || key === "Numpad2") setWeaponMode(1);
+  if (key === "KeyM") barrageVisible = !barrageVisible;
+  if (key === "KeyQ") activateRain();
+  if (key === "KeyE") beginCannonCharge();
+  if (key === "Space" && cannonCharge) { cancelCannonCharge(); return; }
+  if (key === "Space" && bossWarning() && !boss.dodged) {
+    boss.dodged = true;
+    boss.dodgeAt = clock;
+  }
+});
+
+window.addEventListener("keyup", (event) => {
+  if (event.code !== "KeyE") return;
+  if (paused) chargeReleasedWhilePaused = !!cannonCharge;
+  else releaseCannon();
+});
+
+drawScene();
+resize();
+let lastFrame = null;
+function frame(now) {
+  const dt = lastFrame === null ? 0 : Math.min((now - lastFrame) / CONFIG.millisecondsPerSecond, CONFIG.maxDelta);
+  lastFrame = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
