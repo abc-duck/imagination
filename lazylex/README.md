@@ -1,6 +1,6 @@
 # lazylex
 
-[打开英语摘词本](https://wordwizard-reading.stripylemur64.chatgpt.site)
+[打开英语摘词本](https://lazylex.stripylemur64.chatgpt.site)
 
 拍照识别英文课文或直接粘贴文字。自动推荐可按 A1 到 C2 筛选，等级根据词频及常见用法估算。指定模式保留全部目标词。每个词只摘录一句，长句用省略号标明节选。照片与收藏留在浏览器中。
 
