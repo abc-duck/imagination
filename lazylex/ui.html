@@ -1,0 +1,143 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>lazylex · 英语摘词本</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f5ef;color:#193831;font:15px/1.65 "Microsoft YaHei",sans-serif;margin:0}main{width:min(1100px,93%);margin:auto}header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{padding:19px 0;border-bottom:1px solid #daddd4}strong{font:bold 24px Georgia}header i{background:#165944;color:#dcf989;font:26px Georgia;border-radius:13px;padding:5px 10px}small,footer{color:#64766f}button,label.pick{cursor:pointer;border:1px solid #dce3db;background:white;font:inherit;color:inherit;border-radius:12px;padding:9px 15px;display:inline-flex;align-items:center;justify-content:center;gap:7px}button:hover,.pick:hover{border-color:#258460;background:#edf6ee}.primary,.active{background:#145740!important;color:white!important;border-color:#145740}button:disabled{opacity:.5}header button,.end{margin-left:auto}h1{font-size:clamp(27px,4vw,42px);letter-spacing:-1px;margin:0}h2{font-size:18px;margin:0}p{margin:6px 0 15px}.hero{padding:32px 0 24px;display:flex;align-items:center;justify-content:space-between}.hero p{margin:4px 0;color:#62756b}.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:18px}section,article{background:white;border:1px solid #e0e6de;border-radius:20px;padding:22px}section{display:flex;flex-direction:column;gap:14px}textarea{width:100%;resize:vertical;flex:1;min-height:170px;background:#f9faf7;color:#1c3733;border:1px solid #dee5dd;border-radius:12px;font:17px/1.65 Georgia,serif;padding:15px;outline-color:#41976e}#targets{min-height:94px;font-size:16px}#go{width:100%;padding:13px}.pick{flex:1}.pick svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7}.tag,mark{background:#e1f6a3;padding:2px 6px;border-radius:5px;color:#20442f}.link{padding:3px 6px;color:#207558;border:none;font-size:14px}nav{margin:26px 0 15px}article{margin-bottom:12px;break-inside:avoid}article strong{font-size:25px;overflow-wrap:anywhere}blockquote{font:19px/1.65 Georgia;margin:14px 0;padding:10px 15px;background:#f6f8f2;border-left:3px solid #95bf66;white-space:normal;overflow-wrap:anywhere}.notes{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:18px;overflow-wrap:anywhere}.notes b{display:block;color:#25745a;font-size:13px;margin-bottom:4px}.star{font-size:22px;padding:0 10px;color:#b87508}footer{margin:36px auto;font-size:13px}pre{white-space:pre-wrap}#status{color:#96511a}details summary{cursor:pointer}#empty{text-align:center;padding:23px;color:#66796d;border:1px dashed #c7d1c4;border-radius:16px}
+@media(max-width:740px){.grid,.notes{grid-template-columns:1fr}.hero svg,header small{display:none}section,article{padding:16px}button,label.pick{font-size:14px;padding:9px 11px}.hero{padding:22px 0}.end{margin-left:0}nav{gap:6px}}
+@media print{header,.hero,.grid,nav,button,footer,#status{display:none}body{background:white}article{padding:10px}.notes{grid-template-columns:1.4fr 1fr 1fr}}
+</style>
+<main><header><i>L</i><strong>lazylex</strong><small>英语摘词本</small><button id="fav">☆ 生词本</button></header>
+<div class="hero"><div><h1>从课文里，摘出<span class="tag">重点词</span></h1><p>拍下英文课文，或直接粘贴文章。每个词都能回到原句里学。</p></div>
+<svg width="185" height="96" viewBox="0 0 185 96" fill="none" stroke="#185740" stroke-width="2.6" stroke-linejoin="round"><path fill="#175940" d="M14 25L79 36 150 15 158 71 86 92 20 79Z"/><path fill="white" d="M14 17Q58 12 80 31Q110 8 148 8L155 63Q117 62 86 83Q55 63 21 70Z"/><path d="M80 31L86 83M32 31L64 36M34 42L67 47M36 53L56 56M100 47L135 37M101 58L124 51"/><path stroke="#b3da53" stroke-width="9" d="M98 35L135 24"/><path fill="#dbfa8f" d="M158 5L164 20 180 24 165 29 161 45 155 30 141 26 154 20Z"/></svg></div>
+<div class="grid"><section><div class="row"><h2>01　导入课文</h2><button class="link end" id="demo">试用示例</button><button class="link" id="clearAll">清空</button></div>
+<div class="row"><label class="pick"><svg viewBox="0 0 24 24"><path d="M2 6H7L9 3H15L17 6H22V21H2Z"/><circle cx="12" cy="13" r="4"/></svg>拍照识别<input hidden type=file accept="image/*" capture="environment"></label><label class="pick"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="M3 18L9 12 13 16 17 10 22 16"/><circle cx="8" cy="8" r="1"/></svg>选择图片<input hidden type=file accept="image/*"></label></div>
+<textarea id="source" aria-label="英文原文" placeholder="在这里粘贴英文文章…&#10;&#10;也可以连续添加多页照片，识别后在这里校对。"></textarea><small id="count"></small></section>
+<section><div class="row"><h2>02　选择摘词范围</h2></div><div class="row"><button id="auto" class="active">自动推荐</button><button id="manual">指定词汇</button></div>
+<label id="difficulty">目标词汇等级　<select id="level" style="font:inherit;padding:7px 12px;border-radius:10px;color:#145740;border:1px solid #b2c9bb;background:white"><option value="">不限等级</option><option>A1</option><option>A2</option><option>B1</option><option>B2</option><option>C1</option><option>C2</option></select></label><small id="hint">推荐最多 14 项。等级按词频和常见用法估算，仅供参考。</small>
+<textarea id="targets" aria-label="指定词汇" placeholder="输入单词或短语，用逗号或换行分隔&#10;breakthrough, pave the way for"></textarea><button class="link" id="unit">＋ 填入照片中的 Unit 1 词表（14 项）</button>
+<button id="go" class="primary">生成学习笔记　→</button></section></div>
+<div role="status" id="status"></div><nav id="tabs"></nav><div id="results"></div>
+<footer>本地处理 · 照片和课文不会上传 · 收藏仅保存在当前浏览器，重要笔记请导出。<details><summary>词典与识别说明</summary>ECDICT 参考释义可能包含多个义项，请结合原句选义。等级由词频和常见用法估算，非官方分级。长句仅摘取目标词附近的片段，省略处用 … 标明。英文印刷体识别采用 Tesseract.js、Tesseract OCR 与英文模型（Apache 2.0）。<pre>LICENSES</pre></details></footer></main>
+<script id="db" type="application/json">DICTIONARY</script><script>@@LIB
+</script><script>
+const $=id=>document.getElementById(id),src=$('source'),tar=$('targets'),msg=$('status'),out=$('results'),D=JSON.parse($data());
+Object.setPrototypeOf(D,null);function $data(){return document.getElementById('db').textContent}
+const extra={
+'accomplish':['accomplish a goal','直接接目标，不加 to。'],
+'breakthrough':['make a breakthrough','名词写成一个词，动词用 break through。'],
+'evolution':['the evolution of life','动词为 evolve。'],
+'exceed':['exceed expectations','直接接宾语，不加 than。'],
+'harsh':['harsh conditions','可描述恶劣的环境或严厉的批评。'],
+'recall':['recall doing sth.','回忆做过的事，用动名词。'],
+'prestigious':['a prestigious award','名词为 prestige。'],
+'propel':['propel sb. forward','过去式 propelled，进行时 propelling。'],
+'at the forefront of':['at the forefront of research','注意保留 the 和 of。','处于…前沿','in a leading position'],
+'head for':['head for the station','for 后接目的地。','前往','go towards'],
+'marvel at':['marvel at the view','at 后接名词或动名词。','惊叹于','feel great surprise at'],
+'pave the way for':['pave the way for change','for 后接名词或动名词。','为…铺平道路','make something possible'],
+'usher in':['usher in a new era','常接时代、变化等名词。','开启，引入','mark the beginning of'],
+'without hesitation':['answer without hesitation','without 后用名词 hesitation。','毫不犹豫地','without delay']};
+Object.setPrototypeOf(extra,null);let mode=0,tab=0,rows=[],saved=[],worker,busy=false;
+try{saved=JSON.parse(localStorage.wwFav||'[]')}catch{}
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const forms=Object.create(null),patterns=Object.create(null);for(const [k,v] of Object.entries(D)){
+if(k.includes(' ')){let a=k.split(' ');for(let w of a)if(w.length>3)(patterns[w]??=[]).push(k)}
+else for(let f of v[4].split('/'))if(/^[pdi3sr]:[a-z]+$/.test(f))if(k!==f.slice(2))forms[f.slice(2)]=k}
+Object.assign(forms,{marveled:'marvel',marveling:'marvel'})
+function base(w){return D[w]?.[4].match(/(?:^|\/)0:([a-z]+)/)?.[1]||forms[w]||w}
+function tokens(s){return [...s.matchAll(/[a-z]+(?:['’-][a-z]+)*/ig)].map(m=>({w:m[0].toLowerCase(),i:m.index,e:m.index+m[0].length}))}
+function select(m){mode=m;$('difficulty').hidden=!!m;$('auto').className=m?'':'active';$('manual').className=m?'active':'';$('hint').textContent=m?'按清单逐项匹配，找不到的词会标出。':'推荐最多 14 项。等级按词频和常见用法估算，仅供参考。'}
+$('auto').onclick=()=>select(0);$('manual').onclick=tar.oninput=()=>select(1);
+$('unit').onclick=()=>{tar.value=Object.keys(extra).join(', ');select(1)}
+src.oninput=()=>{ran=false;$('count').textContent=tokens(src.value).length+' 个英文词 · 请先校对识别结果';rows=[];tab=0;render()}
+$('clearAll').onclick=()=>{src.value=tar.value='';select(0);msg.textContent='';src.oninput()}
+$('demo').onclick=()=>{src.value='Despite the harsh conditions, our team accomplished its goal. The breakthrough paved the way for further research. Without hesitation, we headed for the mountain and marveled at the view.';tar.value='';select(0);src.oninput();generate()}
+
+const level=$('level'), known=new Map()
+for(let [band,items] of Object.entries({
+ A1:'school book student teacher water family friend house day name read play food learn',
+ A2:'travel mountain journey village goal team view visit history museum weather build',
+ B1:'research condition cultural culture environment discover develop improve protect achieve important experience increase support education',
+ B2:'accomplish harsh evolution recall conservation significant preserve hesitate hesitation',
+ C1:'breakthrough significance profound prestigious exceed propel marvel',
+ C2:'ubiquitous meticulous ephemeral quintessential juxtaposition'
+}))for(let k of items.split(' '))known.set(k,band)
+function band(k){
+let fixed=['C1','B1','C1','C1','C1','B2'][Object.keys(extra).slice(8).indexOf(k)]
+if(fixed)return fixed
+if(k.includes(' '))return k.split(' ').map(band).sort().pop()
+let b=base(k),f=D[b]?.[3]||D[k]?.[3]
+return known.get(k)||known.get(b)||(f?f<800?'A1':f<1800?'A2':f<3500?'B1':f<6500?'B2':f<12000?'C1':'C2':D[b]||D[k]?'C2':'—')
+}
+try{level.value=localStorage.wwLevel||''}catch{}
+let ran=false
+level.onchange=()=>{try{localStorage.wwLevel=level.value}catch{}if(ran&&!mode&&src.value.trim())generate(true)}
+function sentencesOf(text){
+let t=text.replace(/\r/g,'').replace(/^[ \t]*(?:[a-z]{0,2}\s*\d+\s*[|丨]|[|丨])\s*$/gim,'\n\n').replace(/^\s*\d{1,2}[.)]?[ \t]*(?=[A-Z][a-z])/gm,'\n\n').replace(/\n[ \t]*\n+/g,'\u2029').replace(/[ \t\n]+/g,' ').trim()
+let start=0,arr=[]
+for(let m of t.matchAll(/[.!?。！？…]+["'”’)\]]*|\u2029/g)){
+let i=m.index,end=i+m[0].length
+if(m[0]==='.'&&((/\d/.test(t[i-1])&&/\d/.test(t[end]))||/[a-z]/i.test(t[i-1])&&/[a-z]/.test(t[end])||/\b(?:Mr|Mrs|Ms|Dr|Prof|St|e\.g|i\.e|[A-Z])$/.test(t.slice(Math.max(0,i-8),i))))continue
+arr.push(t.slice(start,end).trim());start=end
+}
+arr.push(t.slice(start).trim());return arr.filter(Boolean)
+}
+function compact(r){
+if(!r.line)return r
+let a=tokens(r.line),i=a.findIndex(t=>t.i===r.x),j=a.findIndex(t=>t.e===r.y)
+if(i<0||j<i||a.length<=26)return r
+let lo=Math.max(0,Math.min(i-11,a.length-26)),hi=Math.min(a.length-1,Math.max(j,lo+25)),start=lo?a[lo].i:0,end=hi<a.length-1?a[hi].e:r.line.length,prefix=lo?'… ':''
+return {...r,line:prefix+r.line.slice(start,end)+(end<r.line.length?' …':''),x:r.x-start+prefix.length,y:r.y-start+prefix.length}
+}
+saved=saved.map(r=>{
+if(!r.line)return r
+let idx=tokens(r.line).filter(t=>t.i<r.x).length
+for(let line of sentencesOf(r.line)){
+let a=tokens(line),t=a[idx]
+if(t){let end=a[idx+tokens(r.k).length-1]?.e;if(end&&line.slice(t.i,end)===r.line.slice(r.x,r.y).replace(/\s+/g,' '))return compact({...r,line,x:t.i,y:end});break}
+idx-=a.length
+}
+return compact(r)
+})
+function generate(refresh=false){
+
+let s=src.value.trim();if(!tokens(s).length){msg.textContent='请先添加英文课文。';return}
+let wants=[...new Set(tar.value.toLowerCase().split(/[,，;；、\n]+/).map(x=>x.trim().replace(/\s+/g,' ')).filter(Boolean))];
+if(mode&&!wants.length){msg.textContent='请填入目标词汇，或切换到自动推荐。';return}
+let hits=new Map,stop=new Set('the and for but are had has was any our you his her its out about who why how she him can not may too all despite this that with from which their they them were have been would there will into what when where about then some than could should these those your more very only also such other after before over because under without through while every does just first much most'.split(' '));
+let sentences=sentencesOf(s);
+for(let line of sentences){let a=tokens(line);
+function add(k,i,n){let x=a[i].i,y=a[i+n-1].e;if(hits.has(k)){hits.get(k).freq++;return}hits.set(k,{k,line,x,y,freq:1})}
+for(let i=0;i<a.length;i++){
+let w=a[i].w,b=base(w)
+if(mode){for(let k of wants){let parts=k.split(' ');if(parts.every((p,j)=>a[i+j]&&(p===a[i+j].w||base(p)===base(a[i+j].w))&&(!j||/^\s+$/.test(line.slice(a[i+j-1].e,a[i+j].i)))))add(k,i,parts.length)}continue}
+for(let n=Math.min(5,a.length-i);n>=2;n--){let phrase=line.slice(a[i].i,a[i+n-1].e).toLowerCase().replace(/\s+/g,' '),k=b+phrase.slice(w.length);if(extra[k]||D[k]||D[phrase]){add(extra[k]||D[k]?k:phrase,i,n);break}}
+if(!stop.has(b)&&b.length>=3&&D[b])add(b,i,1)
+}}
+function score(r){return (extra[r.k]?100:0)+(r.k.includes(' ')?25:0)+Math.min(12,r.k.length)+Math.min(5,r.freq)+(D[r.k]?.[3]>2500?8:0)}
+ran=true;rows=mode?wants.map(k=>hits.get(k)||{k,line:''}):[...hits.values()].filter(r=>!level.value||band(r.k)===level.value).sort((a,b)=>score(b)-score(a)).slice(0,14)
+rows=rows.map(compact)
+tab=rows.some(r=>!r.k.includes(' '))?0:1;msg.textContent=rows.length?'已整理 '+rows.length+' 项 · '+rows.filter(r=>!r.line).length+' 项未找到原句。':(level.value?'未找到 '+level.value+' 词条，请换个等级或选「不限等级」。':'未匹配到词条，请试试指定词汇。');render();if(refresh!==true)$('tabs').scrollIntoView({behavior:'smooth'})}
+$('go').onclick=generate;
+function info(r){let k=r.k,b=D[k]?k:base(k),v=D[b]||[],e=extra[k]||extra[b]||[],a=(patterns[b]||[]).filter(p=>p.startsWith(b+' ')||p.endsWith(' '+b)).slice(0,2)
+return [v[0]?'/'+v[0]+'/':'',e[2]||v[1]||'词典未收录',e[3]||v[2]||'',e[0]||a.join(' · ')||'—',e[1]||((v[4]||'').split('/').filter(x=>/^[pdi3sr]:/.test(x)).map(f=>({p:'过去式',d:'过去分词',i:'进行式',3:'三单',s:'复数',r:'比较级'})[f[0]]+' '+f.slice(2)).slice(0,3).join(' · ')||'—')]}
+function key(r){return r.k+'\n'+r.line}
+function render(){
+let words=rows.filter(r=>!r.k.includes(' ')),phr=rows.filter(r=>r.k.includes(' ')),list=[words,phr,rows.filter(r=>r.line),saved][tab]
+$('tabs').innerHTML=['单词 '+words.length,'短语 '+phr.length,'填空练习','收藏 '+saved.length].map((x,i)=>'<button onclick="tab='+i+';render()" class="'+(tab===i?'active':'')+'">'+x+'</button>').join('')+'<button class="end" onclick="download()">导出笔记 ↓</button>'
+out.innerHTML=list.length?'':'<div id="empty">'+(tab===3?'点击词条旁的星号收藏。':rows.length?'当前分类暂无内容。':'生成后，原句、释义和搭配会出现在这里。')+'</div>'
+list.forEach((r,i)=>{let el=document.createElement('article'),[ipa,zh,en,pat,tip]=info(r),before=esc(r.line.slice(0,r.x)),after=esc(r.line.slice(r.y)),hit=esc(r.line.slice(r.x,r.y)),f=saved.findIndex(x=>key(x)===key(r));
+el.innerHTML=tab===2?'<b>练习 '+(i+1)+'</b><blockquote>'+before+' ______ '+after+'</blockquote><details><summary>查看答案</summary>'+hit+' · '+esc(zh)+'</details>':'<div class="row"><strong>'+esc(r.k)+'</strong><small class="tag">'+band(r.k)+'</small><small>'+esc(ipa)+'</small><button aria-label="收藏或取消收藏" class="star end">'+(f<0?'☆':'★')+'</button></div><blockquote>'+(r.line?before+'<mark>'+hit+'</mark>'+after:'未在原文中找到')+'</blockquote><div class="notes"><div><b>Meaning · 参考释义</b>'+esc(zh)+'<br><small>'+esc(en)+'</small></div><div><b>Pattern · 常见搭配</b>'+esc(pat)+'</div><div><b>Tip · 用法与词形</b>'+esc(tip)+'</div></div>';
+if(tab!==2)el.querySelector('button').onclick=()=>{if(f<0)saved.push(r);else saved.splice(f,1);try{localStorage.wwFav=JSON.stringify(saved)}catch{msg.textContent='浏览器未允许持久保存，请及时导出。'}render()};out.append(el)})}
+function download(){let list=tab===3?saved:rows;if(!list.length){msg.textContent='暂无笔记可导出。';return}let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+[['类别','词条','估算等级','原句','音标','中文','英文','搭配','用法'],...list.map(r=>[r.k.includes(' ')?'短语':'单词',r.k,band(r.k),r.line||'未找到',...info(r)])].map(row=>row.map(x=>'"'+String(x).replace(/^\s*[=+@-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download='lazylex.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}
+$('fav').onclick=()=>{tab=3;render();$('tabs').scrollIntoView()};src.oninput()
+function jsurl(code){return URL.createObjectURL(new Blob([code],{type:'text/javascript'}))}
+async function readPhoto(file){
+if(!file||busy)return;busy=true;msg.textContent='正在本机识别英文…';$('go').disabled=true
+try{
+let img=await createImageBitmap(file),canvas=document.createElement('canvas'),scale=Math.min(2,3000/Math.max(img.width,img.height));canvas.width=img.width*scale;canvas.height=img.height*scale;let ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);img.close()
+if(!worker){let workerPath=jsurl(atob('@@CORE')+'\nself.TesseractCore=TesseractCore;\n'+"const origFetch=self.fetch.bind(self);self.fetch=(u,...args)=>String(u).includes('eng.traineddata')?Promise.resolve(new Response(Uint8Array.from(atob('@@LANGDATA'),c=>c.charCodeAt(0)))):origFetch(u,...args);"+atob('@@WORKER'))
+worker=await Tesseract.createWorker('eng',1,{corePath:'core.js',workerPath,workerBlobURL:false,langPath:'https://offline.invalid',cacheMethod:'none',logger:m=>{if(m.status==='recognizing text')msg.textContent='正在识别 '+Math.round(m.progress*100)+'%'}})}
+let {data}=await worker.recognize(canvas);if(!data.text.trim())throw Error('未找到英文');src.value+=(src.value?'\n\n':'')+data.text.trim();src.oninput();msg.textContent='图片已转为文字，请校对后生成笔记。'
+}catch(e){console.error(e);msg.textContent='识别失败，请换清晰的英文图片，或粘贴课文。'}finally{busy=false;$('go').disabled=false}}
+document.querySelectorAll('input').forEach(el=>el.onchange=()=>{readPhoto(el.files[0]);el.value=''})
+</script></html>
+
